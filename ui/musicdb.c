@@ -3155,6 +3155,276 @@ int mdb_playlist_songs(long pid, mdb_song_t *out, int cap){
     return n;
 }
 
+typedef struct {
+    sqlite3_int64 id;
+    char *artist;
+    char *title;
+    char *file;
+} pl_sort_row_t;
+
+static int pl_ascii_lower(unsigned char c){
+    return (c >= 'A' && c <= 'Z') ? (c + ('a' - 'A')) : c;
+}
+static int pl_casecmp(const char *a, const char *b){
+    while(*a == ' ' || *a == '\t') a++;
+    while(*b == ' ' || *b == '\t') b++;
+    while(*a && *b){
+        int da = pl_ascii_lower((unsigned char)*a);
+        int db_ = pl_ascii_lower((unsigned char)*b);
+        if(da != db_) return da < db_ ? -1 : 1;
+        a++; b++;
+    }
+    return *a ? 1 : (*b ? -1 : 0);
+}
+static int pl_cmp_field(const char *a, const char *b, int desc){
+    int ea = (!a || !a[0]), eb = (!b || !b[0]);
+    if(ea != eb) return ea ? 1 : -1;
+    int r = pl_casecmp(a, b);
+    return desc ? -r : r;
+}
+static int pl_cmp_common(const pl_sort_row_t *x, const pl_sort_row_t *y, int mode){
+    int r = 0;
+    switch(mode){
+    case MDB_PL_SORT_ARTIST_ASC:
+    case MDB_PL_SORT_ARTIST_DESC:
+        r = pl_cmp_field(x->artist, y->artist, mode == MDB_PL_SORT_ARTIST_DESC);
+        if(r) return r;
+        r = pl_cmp_field(x->title, y->title, 0);
+        if(r) return r;
+        r = pl_cmp_field(x->file, y->file, 0);
+        break;
+    case MDB_PL_SORT_TITLE_ASC:
+    case MDB_PL_SORT_TITLE_DESC:
+        r = pl_cmp_field(x->title, y->title, mode == MDB_PL_SORT_TITLE_DESC);
+        if(r) return r;
+        r = pl_cmp_field(x->artist, y->artist, 0);
+        if(r) return r;
+        r = pl_cmp_field(x->file, y->file, 0);
+        break;
+    case MDB_PL_SORT_FILE_ASC:
+    case MDB_PL_SORT_FILE_DESC:
+        r = pl_cmp_field(x->file, y->file, mode == MDB_PL_SORT_FILE_DESC);
+        break;
+    default:
+        break;
+    }
+    if(r) return r;
+    return x->id < y->id ? -1 : (x->id > y->id ? 1 : 0);
+}
+static int pl_cmp_0(const void *a, const void *b){ return pl_cmp_common(a, b, MDB_PL_SORT_ARTIST_ASC); }
+static int pl_cmp_1(const void *a, const void *b){ return pl_cmp_common(a, b, MDB_PL_SORT_ARTIST_DESC); }
+static int pl_cmp_2(const void *a, const void *b){ return pl_cmp_common(a, b, MDB_PL_SORT_TITLE_ASC); }
+static int pl_cmp_3(const void *a, const void *b){ return pl_cmp_common(a, b, MDB_PL_SORT_TITLE_DESC); }
+static int pl_cmp_4(const void *a, const void *b){ return pl_cmp_common(a, b, MDB_PL_SORT_FILE_ASC); }
+static int pl_cmp_5(const void *a, const void *b){ return pl_cmp_common(a, b, MDB_PL_SORT_FILE_DESC); }
+
+typedef struct {
+    int id;
+    char *fname;
+} mdb_fn_map_t;
+
+typedef struct {
+    const mdb_song_t *s;
+    const char *fn;
+} mdb_song_sort_t;
+
+static int mdb_fn_id_cmp(const void *a, const void *b){
+    const mdb_fn_map_t *x = a, *y = b;
+    return x->id < y->id ? -1 : (x->id > y->id ? 1 : 0);
+}
+static int mdb_fn_key_cmp(const void *key, const void *elem){
+    int id = *(const int *)key;
+    const mdb_fn_map_t *e = elem;
+    return id < e->id ? -1 : (id > e->id ? 1 : 0);
+}
+static char mdb_first_az(const char *s){
+    if(!s) return '#';
+    while(*s == ' ' || *s == '\t') s++;
+    unsigned char c = (unsigned char)s[0];
+    if(c >= 'a' && c <= 'z') c -= 32;
+    return (c >= 'A' && c <= 'Z') ? (char)c : '#';
+}
+static int mdb_sc_cmp(const mdb_song_sort_t *x, const mdb_song_sort_t *y, int mode){
+    int r = 0;
+    switch(mode){
+    case MDB_PL_SORT_ARTIST_ASC:
+    case MDB_PL_SORT_ARTIST_DESC:
+        r = pl_cmp_field(x->s->artist, y->s->artist, mode == MDB_PL_SORT_ARTIST_DESC);
+        if(r) return r;
+        r = pl_cmp_field(x->s->title, y->s->title, 0);
+        break;
+    case MDB_PL_SORT_TITLE_ASC:
+    case MDB_PL_SORT_TITLE_DESC:
+        r = pl_cmp_field(x->s->title, y->s->title, mode == MDB_PL_SORT_TITLE_DESC);
+        if(r) return r;
+        r = pl_cmp_field(x->s->artist, y->s->artist, 0);
+        break;
+    case MDB_PL_SORT_FILE_ASC:
+    case MDB_PL_SORT_FILE_DESC:
+        r = pl_cmp_field(x->fn, y->fn, mode == MDB_PL_SORT_FILE_DESC);
+        break;
+    default:
+        break;
+    }
+    if(r) return r;
+    return x->s->id < y->s->id ? -1 : (x->s->id > y->s->id ? 1 : 0);
+}
+static int mdb_sc_0(const void *a, const void *b){ return mdb_sc_cmp(a, b, 0); }
+static int mdb_sc_1(const void *a, const void *b){ return mdb_sc_cmp(a, b, 1); }
+static int mdb_sc_2(const void *a, const void *b){ return mdb_sc_cmp(a, b, 2); }
+static int mdb_sc_3(const void *a, const void *b){ return mdb_sc_cmp(a, b, 3); }
+static int mdb_sc_4(const void *a, const void *b){ return mdb_sc_cmp(a, b, 4); }
+static int mdb_sc_5(const void *a, const void *b){ return mdb_sc_cmp(a, b, 5); }
+
+void mdb_songs_sort(const mdb_song_t **buf, int n, int mode, char *first_out, int first_cap){
+    if(!buf || n <= 0 || mode < 0 || mode > MDB_PL_SORT_FILE_DESC) return;
+    mdb_song_sort_t *arr = calloc((size_t)n, sizeof *arr);
+    if(!arr) return;
+    mdb_fn_map_t *fmap = NULL;
+    int fmap_n = 0;
+
+    if(mode == MDB_PL_SORT_FILE_ASC || mode == MDB_PL_SORT_FILE_DESC){
+        sqlite3 *d = db();
+        if(d){
+            int cap = 0;
+            sqlite3_stmt *cst = NULL;
+            if(sqlite3_prepare_v2(d, "SELECT COUNT(*) FROM SONG;", -1, &cst, NULL) == SQLITE_OK){
+                if(sqlite3_step(cst) == SQLITE_ROW) cap = sqlite3_column_int(cst, 0);
+                sqlite3_finalize(cst);
+            }
+            if(cap > 0){
+                fmap = calloc((size_t)cap, sizeof *fmap);
+                sqlite3_stmt *st = NULL;
+                if(fmap && sqlite3_prepare_v2(d, "SELECT ID, IFNULL(PATH,''), IFNULL(NAME,'') FROM SONG;", -1, &st, NULL) == SQLITE_OK){
+                    while(fmap_n < cap && sqlite3_step(st) == SQLITE_ROW){
+                        const char *pth = colt(st, 1);
+                        const char *nam = colt(st, 2);
+                        const char *sl = strrchr(pth, '/');
+                        const char *fn = (sl && sl[1]) ? (sl + 1) : (pth[0] ? pth : nam);
+                        fmap[fmap_n].id = sqlite3_column_int(st, 0);
+                        fmap[fmap_n].fname = strdup(fn);
+                        fmap_n++;
+                    }
+                    sqlite3_finalize(st);
+                    qsort(fmap, (size_t)fmap_n, sizeof *fmap, mdb_fn_id_cmp);
+                }
+            }
+        }
+    }
+
+    for(int i = 0; i < n; i++){
+        arr[i].s = buf[i];
+        arr[i].fn = buf[i] ? buf[i]->title : "";
+        if(fmap && fmap_n > 0 && buf[i]){
+            mdb_fn_map_t *m = bsearch(&buf[i]->id, fmap, (size_t)fmap_n, sizeof *fmap, mdb_fn_key_cmp);
+            if(m && m->fname) arr[i].fn = m->fname;
+        }
+    }
+
+    if(n > 1){
+        int (*cmps[6])(const void *, const void *) = { mdb_sc_0, mdb_sc_1, mdb_sc_2, mdb_sc_3, mdb_sc_4, mdb_sc_5 };
+        qsort(arr, (size_t)n, sizeof *arr, cmps[mode]);
+    }
+    for(int i = 0; i < n; i++){
+        buf[i] = arr[i].s;
+        if(first_out && i < first_cap && arr[i].s){
+            const char *key = (mode <= MDB_PL_SORT_ARTIST_DESC) ? arr[i].s->artist
+                            : (mode <= MDB_PL_SORT_TITLE_DESC)  ? arr[i].s->title
+                            : arr[i].fn;
+            first_out[i] = mdb_first_az(key);
+        }
+    }
+
+    if(fmap){
+        for(int i = 0; i < fmap_n; i++) free(fmap[i].fname);
+        free(fmap);
+    }
+    free(arr);
+}
+
+int mdb_playlist_sort(long pid, int mode){
+    if(pid <= 0 || pid == DISKOS_RSV_LISTID) return 0;
+    if(mode < MDB_PL_SORT_ARTIST_ASC || mode > MDB_PL_SORT_FILE_DESC) return 0;
+    sqlite3 *d = db(); if(!d) return 0;
+    if(sqlite3_exec(d, "BEGIN IMMEDIATE;", 0, 0, 0) != SQLITE_OK) return 0;
+
+    int cap = mdb_playlist_count(pid);
+    if(cap < 0){ sqlite3_exec(d, "ROLLBACK;", 0, 0, 0); return 0; }
+    if(cap <= 1){ sqlite3_exec(d, "COMMIT;", 0, 0, 0); return 1; }
+
+    pl_sort_row_t *items = calloc((size_t)cap, sizeof *items);
+    if(!items){ sqlite3_exec(d, "ROLLBACK;", 0, 0, 0); return 0; }
+
+    sqlite3_stmt *st = NULL;
+    int n = 0, ok = 1;
+    const char *qsql = "SELECT ID, IFNULL(ARTIST,''), IFNULL(TITLE,IFNULL(NAME,'')), IFNULL(PATH,''), IFNULL(NAME,'') "
+                       "FROM CUSTOM_PLAYLIST WHERE PLAYLIST_ID=?1 ORDER BY ID;";
+    if(sqlite3_prepare_v2(d, qsql, -1, &st, NULL) == SQLITE_OK){
+        sqlite3_bind_int64(st, 1, pid);
+        int rc;
+        while(n < cap && (rc = sqlite3_step(st)) == SQLITE_ROW){
+            const char *art = colt(st, 1);
+            const char *tit = colt(st, 2);
+            const char *pth = colt(st, 3);
+            const char *nam = colt(st, 4);
+            const char *sl = strrchr(pth, '/');
+            const char *fn = (sl && sl[1]) ? (sl + 1) : (pth[0] ? pth : nam);
+            items[n].id = sqlite3_column_int64(st, 0);
+            items[n].artist = strdup(art);
+            items[n].title  = strdup(tit[0] ? tit : fn);
+            items[n].file   = strdup(fn);
+            if(!items[n].artist || !items[n].title || !items[n].file){ ok = 0; n++; break; }
+            n++;
+        }
+        if(rc != SQLITE_DONE && n < cap) ok = 0;
+        sqlite3_finalize(st);
+    } else ok = 0;
+
+    if(ok && n > 1){
+        int (*cmps[6])(const void *, const void *) = { pl_cmp_0, pl_cmp_1, pl_cmp_2, pl_cmp_3, pl_cmp_4, pl_cmp_5 };
+        qsort(items, (size_t)n, sizeof *items, cmps[mode]);
+
+        char ddl[256];
+        snprintf(ddl, sizeof ddl,
+            "DROP TABLE IF EXISTS temp.diskos_pl_sort;"
+            "CREATE TEMP TABLE diskos_pl_sort AS SELECT * FROM CUSTOM_PLAYLIST WHERE PLAYLIST_ID=%ld;"
+            "DELETE FROM CUSTOM_PLAYLIST WHERE PLAYLIST_ID=%ld;",
+            pid, pid);
+        if(sqlite3_exec(d, ddl, 0, 0, 0) != SQLITE_OK) ok = 0;
+
+        if(ok){
+            sqlite3_stmt *ins = NULL;
+            const char *ins_sql = playlist_has_m3u_cols(d) ?
+                "INSERT INTO CUSTOM_PLAYLIST (PLAYLIST_ID,PATH,NAME,TITLE,ALBUM,ARTIST,GENRE,DISC,TRACK,IS_CUE,IS_ISO,IS_DSD,OFFSET,DURATION,ALBUM_ARTIST,IS_M3U,M3U_PATH) "
+                "SELECT PLAYLIST_ID,PATH,NAME,TITLE,ALBUM,ARTIST,GENRE,DISC,TRACK,IS_CUE,IS_ISO,IS_DSD,OFFSET,DURATION,ALBUM_ARTIST,IS_M3U,M3U_PATH "
+                "FROM temp.diskos_pl_sort WHERE ID=?1;" :
+                "INSERT INTO CUSTOM_PLAYLIST (PLAYLIST_ID,PATH,NAME,TITLE,ALBUM,ARTIST,GENRE,DISC,TRACK,IS_CUE,IS_ISO,IS_DSD,OFFSET,DURATION,ALBUM_ARTIST) "
+                "SELECT PLAYLIST_ID,PATH,NAME,TITLE,ALBUM,ARTIST,GENRE,DISC,TRACK,IS_CUE,IS_ISO,IS_DSD,OFFSET,DURATION,ALBUM_ARTIST "
+                "FROM temp.diskos_pl_sort WHERE ID=?1;";
+            if(sqlite3_prepare_v2(d, ins_sql, -1, &ins, NULL) == SQLITE_OK){
+                for(int i = 0; ok && i < n; i++){
+                    sqlite3_reset(ins);
+                    sqlite3_bind_int64(ins, 1, items[i].id);
+                    if(sqlite3_step(ins) != SQLITE_DONE || sqlite3_changes(d) != 1) ok = 0;
+                }
+                sqlite3_finalize(ins);
+            } else ok = 0;
+        }
+        sqlite3_exec(d, "DROP TABLE IF EXISTS temp.diskos_pl_sort;", 0, 0, 0);
+    }
+
+    for(int i = 0; i < n; i++){
+        free(items[i].artist);
+        free(items[i].title);
+        free(items[i].file);
+    }
+    free(items);
+
+    if(ok && sqlite3_exec(d, "COMMIT;", 0, 0, 0) == SQLITE_OK) return 1;
+    sqlite3_exec(d, "ROLLBACK;", 0, 0, 0);
+    return 0;
+}
+
 /* The UI retains only display fields and the occurrence identity, never a
  * second catalogue-sized song structure. Read into a private snapshot first. */
 int mdb_playlist_display(long pid, mdb_playlist_display_t **out){
