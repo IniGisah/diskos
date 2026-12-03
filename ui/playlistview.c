@@ -327,6 +327,67 @@ static void rename_cb(lv_event_t *e){
     kbinput_open_limited("Playlist name", g_name, rename_done, sizeof g_name-1);
 }
 
+/* ---- sort --------------------------------------------------------------- */
+static void sort_cancel_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) close_pop(&g_dialog); }
+static void sort_pick_cb(lv_event_t *e){
+    if(lv_event_get_code(e)!=LV_EVENT_CLICKED) return;
+    int mode = (int)(uintptr_t)lv_event_get_user_data(e);
+    close_pop(&g_dialog);
+    if(mdb_playlist_sort(g_pid, mode)){
+        static const char *const msg[] = {
+            "Sorted: Artist A-Z", "Sorted: Artist Z-A",
+            "Sorted: Title A-Z",  "Sorted: Title Z-A",
+            "Sorted: File A-Z",   "Sorted: File Z-A"
+        };
+        plv_reload();
+        ui_toast((mode >= 0 && mode < 6) ? msg[mode] : "Playlist sorted");
+    } else {
+        ui_toast("Couldn't sort playlist");
+    }
+}
+static void sort_row(lv_obj_t *p, int y, const char *label, int asc_mode, int desc_mode){
+    lv_obj_t *l = indic_label_create(p);
+    lv_label_set_text(l, label);
+    lv_obj_set_pos(l, 16, y + 9);
+    lv_obj_set_size(l, 80, 22);
+    lv_obj_set_style_text_font(l, TF(UI_16), 0);
+    lv_obj_set_style_text_color(l, TC(TEXT_PRIMARY), 0);
+    int xs[2] = { 100, 170 };
+    int modes[2] = { asc_mode, desc_mode };
+    const char *txts[2] = { "A-Z", "Z-A" };
+    for(int i = 0; i < 2; i++){
+        lv_obj_t *b = lv_button_create(p);
+        lv_obj_remove_style_all(b);
+        lv_obj_set_pos(b, xs[i], y);
+        lv_obj_set_size(b, 64, 38);
+        lv_obj_set_ext_click_area(b, 3);
+        lv_obj_set_style_radius(b, 10, 0);
+        lv_obj_set_style_bg_color(b, TC(SURFACE_RAISED), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(b, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+        ui_on(b, sort_pick_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)modes[i], "playlistview.sort_pick", UI_CORE);
+        lv_obj_t *bl = indic_label_create(b);
+        lv_label_set_text(bl, txts[i]);
+        lv_obj_set_style_text_font(bl, TF(UI_14), 0);
+        lv_obj_set_style_text_color(bl, TC(TEXT_PRIMARY), 0);
+        lv_obj_center(bl);
+    }
+}
+static void show_sort_dialog(void){
+    close_pop(&g_menu);
+    lv_obj_t *sc = card(248, 232);
+    lv_obj_t *t = indic_label_create(sc);
+    lv_label_set_text(t, "Sort Playlist");
+    lv_obj_set_style_text_font(t, TF(UI_18), 0);
+    lv_obj_set_style_text_color(t, TC(TEXT_PRIMARY), 0);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 14);
+    sort_row(sc, 48,  "Artist",   MDB_PL_SORT_ARTIST_ASC, MDB_PL_SORT_ARTIST_DESC);
+    sort_row(sc, 94,  "Title",    MDB_PL_SORT_TITLE_ASC,  MDB_PL_SORT_TITLE_DESC);
+    sort_row(sc, 140, "Filename", MDB_PL_SORT_FILE_ASC,   MDB_PL_SORT_FILE_DESC);
+    card_btn(sc, 184, 216, "Cancel", TC(SURFACE_RAISED), TC(TEXT_PRIMARY), sort_cancel_cb);
+}
+static void sort_menu_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) show_sort_dialog(); }
+
 /* ---- 3-dot menu --------------------------------------------------------- */
 static void menu_dismiss_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) close_pop(&g_menu); }
 static void del_menu_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) show_delete_confirm(); }
@@ -353,15 +414,16 @@ static void open_menu_cb(lv_event_t *e){
     ui_on(g_menu, menu_dismiss_cb, LV_EVENT_CLICKED, NULL, "playlistview.menu_dismiss", UI_CORE);
     lv_obj_t *c = lv_obj_create(g_menu);
     lv_obj_remove_style_all(c);
-    lv_obj_set_size(c, 240, 176);
+    lv_obj_set_size(c, 240, 228);
     lv_obj_center(c);
     lv_obj_set_style_radius(c, 16, 0);
     lv_obj_set_style_bg_color(c, TC(SURFACE), 0);
     lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
     lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
-    card_btn(c, 12,  216, "Edit Name",       TC(SURFACE_RAISED), TC(TEXT_PRIMARY), rename_cb);
-    card_btn(c, 64,  216, "Export to SD",    TC(SURFACE_RAISED), TC(STATUS_INFO), export_cb);
-    card_btn(c, 116, 216, "Delete Playlist", TC(SURFACE_RAISED), TC(STATUS_DANGER), del_menu_cb);
+    card_btn(c, 12,  216, "Sort Songs",      TC(SURFACE_RAISED), TC(TEXT_PRIMARY), sort_menu_cb);
+    card_btn(c, 64,  216, "Edit Name",       TC(SURFACE_RAISED), TC(TEXT_PRIMARY), rename_cb);
+    card_btn(c, 116, 216, "Export to SD",    TC(SURFACE_RAISED), TC(STATUS_INFO), export_cb);
+    card_btn(c, 168, 216, "Delete Playlist", TC(SURFACE_RAISED), TC(STATUS_DANGER), del_menu_cb);
 }
 
 static void back_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) screen_back(); }

@@ -139,11 +139,129 @@ static int missing_artist_play(int id){
     mdb_plan_free(&plan);
     return ok;
 }
+static lv_obj_t *g_sort_modal;
+static void songs_sort_close(void){
+    if(g_sort_modal){ lv_obj_delete_async(g_sort_modal); g_sort_modal = NULL; }
+}
+static int play_sorted_songs_at(int tap_id){
+    if(!g_buf || g_count <= 0){ ui_toast("No songs found"); return 0; }
+    if(ui_get_source_mode() == 4 && !ui_usb_dac_connected()){
+        ui_toast("USB DAC not connected"); return 0;
+    }
+    mdb_plan_t plan;
+    memset(&plan, 0, sizeof plan);
+    plan.list_type = 5;
+    plan.count = g_count;
+    plan.ids = malloc((size_t)g_count * sizeof *plan.ids);
+    if(!plan.ids){ ui_toast("Out of memory"); return 0; }
+    for(int i = 0; i < g_count; i++) plan.ids[i] = g_buf[i]->id;
+    int ok = ui_play_plan(&plan, tap_id);
+    mdb_plan_free(&plan);
+    return ok;
+}
+static void songs_sort_cancel_cb(lv_event_t *e){
+    if(lv_event_get_code(e) == LV_EVENT_CLICKED) songs_sort_close();
+}
+static void songs_sort_pick_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    int mode = (int)(uintptr_t)lv_event_get_user_data(e);
+    songs_sort_close();
+    cfg_set_int("songs_sort", mode);
+    library_reload();
+    static const char *const msg[] = {
+        "Sort: Default",
+        "Sort: Artist A-Z", "Sort: Artist Z-A",
+        "Sort: Title A-Z",  "Sort: Title Z-A",
+        "Sort: File A-Z",   "Sort: File Z-A"
+    };
+    if(mode >= 0 && mode <= 6) ui_toast(msg[mode]);
+}
+static void songs_sort_pill(lv_obj_t *p, int x, int y, int w, int h, const char *txt, int mode, int cur){
+    lv_obj_t *b = lv_button_create(p);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_pos(b, x, y);
+    lv_obj_set_size(b, w, h);
+    lv_obj_set_ext_click_area(b, 3);
+    lv_obj_set_style_radius(b, 10, 0);
+    int active = (mode == cur);
+    lv_color_t acc = ui_current_accent();
+    lv_obj_set_style_bg_color(b, active ? acc : TC(SURFACE_RAISED), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+    ui_on(b, songs_sort_pick_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)mode, "library.sort_pick", UI_CORE);
+    lv_obj_t *l = indic_label_create(b);
+    lv_label_set_text(l, txt);
+    lv_obj_set_style_text_font(l, TF(UI_14), 0);
+    lv_obj_set_style_text_color(l, active ? theme_on_color(acc) : TC(TEXT_PRIMARY), 0);
+    lv_obj_center(l);
+}
+static void songs_sort_row_ui(lv_obj_t *p, int y, const char *label, int asc_m, int desc_m, int cur){
+    lv_obj_t *l = indic_label_create(p);
+    lv_label_set_text(l, label);
+    lv_obj_set_pos(l, 16, y + 8);
+    lv_obj_set_size(l, 80, 22);
+    lv_obj_set_style_text_font(l, TF(UI_16), 0);
+    lv_obj_set_style_text_color(l, TC(TEXT_PRIMARY), 0);
+    songs_sort_pill(p, 100, y, 64, 36, "A-Z", asc_m, cur);
+    songs_sort_pill(p, 170, y, 64, 36, "Z-A", desc_m, cur);
+}
+static void songs_sort_open_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    songs_sort_close();
+    int cur = cfg_get_int("songs_sort", 0);
+    g_sort_modal = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(g_sort_modal);
+    lv_obj_set_size(g_sort_modal, 360, 360); lv_obj_center(g_sort_modal);
+    lv_obj_set_style_bg_color(g_sort_modal, TC(SCRIM), 0);
+    lv_obj_set_style_bg_opa(g_sort_modal, LV_OPA_70, 0);
+    lv_obj_clear_flag(g_sort_modal, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(g_sort_modal, LV_OBJ_FLAG_CLICKABLE);
+    ui_on(g_sort_modal, songs_sort_cancel_cb, LV_EVENT_CLICKED, NULL, "library.sort_cancel", UI_CORE);
+
+    lv_obj_t *c = lv_obj_create(g_sort_modal);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_size(c, 248, 252); lv_obj_center(c);
+    lv_obj_set_style_radius(c, 16, 0);
+    lv_obj_set_style_bg_color(c, TC(SURFACE), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(c, 1, 0);
+    lv_obj_set_style_border_color(c, TC(BORDER), 0);
+    lv_obj_clear_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *t = indic_label_create(c);
+    lv_label_set_text(t, "Sort All Songs");
+    lv_obj_set_style_text_font(t, TF(UI_18), 0);
+    lv_obj_set_style_text_color(t, TC(TEXT_PRIMARY), 0);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 10);
+
+    songs_sort_pill(c, 16, 40, 218, 34, "Default", 0, cur);
+    songs_sort_row_ui(c, 82,  "Artist",   1, 2, cur);
+    songs_sort_row_ui(c, 124, "Title",    3, 4, cur);
+    songs_sort_row_ui(c, 166, "Filename", 5, 6, cur);
+
+    lv_obj_t *cb = lv_button_create(c);
+    lv_obj_remove_style_all(cb);
+    lv_obj_set_pos(cb, 16, 208); lv_obj_set_size(cb, 218, 34);
+    lv_obj_set_style_radius(cb, 10, 0);
+    lv_obj_set_style_bg_color(cb, TC(SURFACE_RAISED), 0);
+    lv_obj_set_style_bg_opa(cb, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(cb, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+    ui_on(cb, songs_sort_cancel_cb, LV_EVENT_CLICKED, NULL, "library.sort_cancel", UI_CORE);
+    lv_obj_t *cl = indic_label_create(cb);
+    lv_label_set_text(cl, "Cancel");
+    lv_obj_set_style_text_font(cl, TF(UI_14), 0);
+    lv_obj_set_style_text_color(cl, TC(TEXT_MUTED), 0);
+    lv_obj_center(cl);
+}
 static void song_cb(lv_event_t *e){
     if(lv_event_get_code(e)!=LV_EVENT_CLICKED) return;
     int i = row_slot_index(lv_event_get_user_data(e));
     if(i < 0) return;
     int id = (g_view==VIEW_MOSTPLAYED || g_view==VIEW_RECENT) ? g_favs[i].id : g_buf[i]->id;
+    if(g_view==VIEW_SONGS && cfg_get_int("songs_sort", 0) != 0){
+        if(play_sorted_songs_at(id)) screen_show(SCR_NOWPLAYING);
+        return;
+    }
     if(g_view==VIEW_GROUP && g_drill_kind==2 && !g_drill[0]){
         if(!missing_artist_play(id)) return;
     } else if(!g_song_cb || !g_song_cb(id)) return;   /* refused / not sent: already toasted, stay on the list */
@@ -731,6 +849,12 @@ static void play_list_mode(int mode){
         if(scope_play_album(g_scope_album, mode == 1 ? -2 : -1)) screen_show(SCR_NOWPLAYING);
         return;
     }
+    if(g_view==VIEW_SONGS && cfg_get_int("songs_sort", 0) != 0 && g_buf && g_count > 0){
+        ui_set_workmode(mode);
+        int idx = (mode == 1 && g_count > 1) ? (rand() % g_count) : 0;
+        if(play_sorted_songs_at(g_buf[idx]->id)) screen_show(SCR_NOWPLAYING);
+        return;
+    }
     int lt; char nm[160];
     if(!current_list_context(&lt, nm, sizeof nm)) return;
     ui_set_workmode(mode);
@@ -872,12 +996,41 @@ static void add_plist_row(int centered){
     hdr_btn(r, (centered ? 16 : 0) + 70, tr_sym(LV_SYMBOL_PLUS, "Playlist"), add_plist_cb);   /* centred under the pair above */
     g_has_header = 2;                            /* Play All / Shuffle + this row */
 }
+static void add_songs_sort_row(void){
+    lv_obj_t *r = lv_obj_create(g_list);
+    lv_obj_remove_style_all(r);
+    lv_obj_set_size(r, 268, ROW_H);
+    lv_obj_clear_flag(r, LV_OBJ_FLAG_SCROLLABLE);
+    int m = cfg_get_int("songs_sort", 0);
+    static const char *const lbls[] = {
+        "Sort: Default",
+        "Sort: Artist A-Z", "Sort: Artist Z-A",
+        "Sort: Title A-Z",  "Sort: Title Z-A",
+        "Sort: File A-Z",   "Sort: File Z-A"
+    };
+    const char *txt = (m >= 0 && m <= 6) ? lbls[m] : lbls[0];
+    lv_obj_t *b = lv_button_create(r);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, 200, 44); lv_obj_set_pos(b, 34, 4);
+    lv_obj_set_style_radius(b, 12, 0);
+    lv_obj_set_style_bg_color(b, TC(SURFACE), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(b, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+    ui_on(b, songs_sort_open_cb, LV_EVENT_CLICKED, NULL, "library.sort_open", UI_CORE);
+    lv_obj_t *l = indic_label_create(b);
+    lv_label_set_text(l, txt);
+    lv_obj_set_style_text_font(l, TF(UI_14), 0);
+    lv_obj_set_style_text_color(l, TC(TEXT_PRIMARY), 0);
+    lv_obj_center(l);
+    g_has_header = 2;
+}
 
 static const char *VIEW_TITLE[] = { "Library","Songs","Albums","Artists","Playlists","Favourites","Genres","","Most Played","Recently Played","History" };
 /* keep VIEW_TITLE[] in lockstep with the view enum so VIEW_TITLE[g_view] can't read out of bounds */
 _Static_assert(sizeof(VIEW_TITLE)/sizeof(VIEW_TITLE[0]) == VIEW_COUNT, "VIEW_TITLE must have one entry per view");
 
 static void library_reload_read(void){
+    songs_sort_close();
     if(!g_list) return;
     if(g_lhint){ lv_obj_add_flag(g_lhint, LV_OBJ_FLAG_HIDDEN); g_lhint_ch = 0; if(g_lhint_timer) lv_timer_pause(g_lhint_timer); }  /* don't leave a stale A-Z hint across views */
     fill_stop();              /* cancel any in-flight stream before wiping rows */
@@ -965,11 +1118,16 @@ static void library_reload_read(void){
         else if(g_view==VIEW_GROUP) n=(g_drill_kind==1)?mdb_album_songs(g_drill,g_buf,cap):(g_drill_kind==3)?mdb_genre_songs(g_drill,g_buf,cap):mdb_artist_songs(g_drill,g_buf,cap);
         else { n=mdb_song_count(); if(n>cap) n=cap; for(int i=0;i<n;i++) g_buf[i]=mdb_song(i); }
         if(n<=0){ empty_scan(tr("No songs found")); return; }
+        int sm = (g_view==VIEW_SONGS) ? cfg_get_int("songs_sort", 0) : 0;
+        if(g_view==VIEW_SONGS && sm >= 1 && sm <= 6){
+            mdb_songs_sort((const mdb_song_t **)g_buf, n, sm - 1, g_first, g_first_cap);
+        }
         int is_album = (g_view==VIEW_GROUP && (g_drill_kind==1 || g_scope_lvl==2));
         if(is_album) add_album_cover_header(g_scope_lvl==2 && g_drill_kind!=1 ? g_scope_album : g_drill, n>0 ? g_buf[0]->artist : NULL);  /* album drill: cover on top */
         add_play_header(is_album);                                       /* centre the pair under the album cover */
         if(g_view==VIEW_GROUP) add_plist_row(is_album);                  /* album / artist / genre: add these songs to a playlist */
-        if(g_first && g_buf){
+        else if(g_view==VIEW_SONGS) add_songs_sort_row();
+        if(g_first && g_buf && !(g_view==VIEW_SONGS && sm >= 1 && sm <= 6)){
             for(int i=0;i<n && i<g_first_cap;i++) g_first[i]=g_buf[i] ? first_letter(g_buf[i]->title) : '#';
         }
         g_count=n; fill_start(n);

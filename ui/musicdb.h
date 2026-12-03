@@ -247,6 +247,16 @@ int  mdb_playlist_add_group(long pid, const char *col, const char *val);   /* bu
 int  mdb_playlist_has_song(long pid, const char *path);
 int  mdb_playlist_rename(long pid, const char *name);
 int  mdb_playlist_delete(long pid);
+enum {
+    MDB_PL_SORT_ARTIST_ASC = 0,
+    MDB_PL_SORT_ARTIST_DESC,
+    MDB_PL_SORT_TITLE_ASC,
+    MDB_PL_SORT_TITLE_DESC,
+    MDB_PL_SORT_FILE_ASC,
+    MDB_PL_SORT_FILE_DESC
+};
+int  mdb_playlist_sort(long pid, int mode);
+void mdb_songs_sort(const mdb_song_t **buf, int n, int mode, char *first_out, int first_cap);
 long mdb_book_scope_set(const char *path);   /* point the reserved single-book playlist at path; returns its id (0 fail) */
 int  mdb_playlist_export(long pid, const char *name, char *outname, int cap);   /* write /tmp/sdcard/<name>.m3u; 1=ok */
 typedef struct {
