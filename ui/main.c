@@ -43,6 +43,7 @@
 #include "radio_monitor.h"
 #include "bt_avrcp.h"
 #include "autoeq.h"
+#include "jack_detect.h"
 #include "lvgl/src/misc/lv_timer_private.h"
 #include "i18n.h"
 #include "anim.h"
@@ -564,7 +565,10 @@ static void status_poll_cb(lv_timer_t *t){
      * from under us (icon/tile said off while BT was really on). rfkill reflects reality either way. */
     bt = bt_radio_on();
 
-    home_set_status(batt, charging, wifi, bt);
+    const char *rmac = ui_route_mac();
+    const char *jack_badge = ((!rmac || !rmac[0]) && modes_output_route() == OUT_INTERNAL)
+                             ? jack_short_badge(jack_detect_mask()) : "";
+    home_set_status(batt, charging, wifi, bt, jack_badge);
     custom_ov_feed_battery(batt, charging);   /* the Custom overlay reuses this read (no-op without a group) */
     quicksettings_set_status(batt, charging);
 }
@@ -668,13 +672,21 @@ int ui_eq_select(int preset){
     cfg_commit();   /* rollback both keys on failure; the save-error poll reports it */
     if(!g_eq_auto_applying && cfg_get_int("bt_per_dev_eq", 1)){
         const char *mac = ui_route_mac();
-        autoeq_map_set((mac && mac[0]) ? mac : "WIRED", preset);
+        const char *key = (mac && mac[0]) ? mac : jack_eq_key(jack_detect_mask());
+        autoeq_map_set(key, preset);
     }
     return 0;
 }
 static void eq_restore_for_output(const char *mac){
     if(!cfg_get_int("bt_per_dev_eq", 1)) return;
-    int saved = autoeq_map_get((mac && mac[0]) ? mac : "WIRED");
+    int saved = -1;
+    if(mac && mac[0]){
+        saved = autoeq_map_get(mac);
+    } else {
+        const char *jk = jack_eq_key(jack_detect_mask());
+        saved = autoeq_map_get(jk);
+        if(saved < 0 && strcmp(jk, "WIRED") != 0) saved = autoeq_map_get("WIRED");
+    }
     if(saved >= 0 && saved <= 20 && saved != cfg_get_int("eq_preset", 0)){
         g_eq_auto_applying = 1;
         ui_eq_select(saved);
@@ -6381,6 +6393,11 @@ int main(int argc, char **argv){
         power_tick(last_activity, playing);   /* AFTER all input is consumed (a pending touch must win the race): SD-safe shutdown, diskOS idle power-off, temperature notice */
         power_battery_tick();   /* live empty countdown also runs while the panel is dark */
         usage_tick(bl_state != 2, playing);
+        if(jack_detect_poll(lv_tick_get(), bl_state == 2)){
+            ui_status_refresh();
+            if(!g_route_mac[0] && modes_output_route() == OUT_INTERNAL && ui_get_source_mode() == 0)
+                eq_restore_for_output(NULL);
+        }
         int in_saver = (screen_current()==SCR_SAVER);
         /* a manual Sleep request ends the moment the panel is woken (we leave SCR_SAVER) */
         if(g_manual_sleep && !in_saver) g_manual_sleep = 0;

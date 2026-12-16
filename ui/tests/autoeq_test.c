@@ -96,8 +96,12 @@ static void test_map_and_names(void){
 
     assert(autoeq_map_get("WIRED") == -1);
     assert(autoeq_map_set("WIRED", 0) == 0);
+    assert(autoeq_map_set("wired_35", 12) == 0);
+    assert(autoeq_map_set("WIRED_44", 13) == 0);
     assert(autoeq_map_set("aa:bb:cc:dd:ee:ff", 11) == 0);
     assert(autoeq_map_get("WIRED") == 0);
+    assert(autoeq_map_get("WIRED_35") == 12);
+    assert(autoeq_map_get("wired_44") == 13);
     assert(autoeq_map_get("AA:BB:CC:DD:EE:FF") == 11);
 
     char nm[AUTOEQ_NAME_MAX];

@@ -7,6 +7,7 @@
 #include "ota_policy.h"
 #ifndef SYSTEM_CORE_ONLY
 #include "charger_i2c.h"
+#include "jack_detect.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -209,6 +210,7 @@ int sys_about_collect(const sys_paths_t *pp, const char *diskos_id, sys_about_ro
     {
         int ma = charger_last_ma();
         if(ma != CHARGER_MA_UNAVAILABLE) add_row(rows, &n, max, "Battery Current", "%+d mA", ma);
+        if(jack_detect_available()) add_row(rows, &n, max, "Audio Jack", "%s", jack_active_label(jack_detect_mask()));
     }
 #endif
     return n;
@@ -405,9 +407,9 @@ static void modal_simple(const char *title, const char *body){          /* one "
 /* ---- Device Info (what the old About row showed is in its diskOS line) ---- */
 void system_about_open(int v){
     (void)v;
-    sys_about_row_t rows[16];
+    sys_about_row_t rows[18];
     char id[40]; settings_diskos_id(id, sizeof id);
-    int n = sys_about_collect(NULL, id, rows, 16);
+    int n = sys_about_collect(NULL, id, rows, 18);
     int rb = ota_rollback_take(&OTA_DEV);                    /* boot rolled a failed update back: tell the user once */
     ui_dialog_t d = dlg_open("Device Info");
     if(rb){

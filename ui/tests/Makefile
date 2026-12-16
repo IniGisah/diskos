@@ -33,8 +33,11 @@ charger_test: charger_test.c ../charger_i2c.c ../charger_i2c.h
 autoeq_test: autoeq_test.c ../autoeq.c ../autoeq.h
 	$(CC) $(CFLAGS) -DAUTOEQ_MAP_PATH='"$(TDIR)/bt_eq.conf"' -I.. ../autoeq.c autoeq_test.c -lm -o $@
 
+jack_test: jack_test.c ../jack_detect.c ../jack_detect.h
+	$(CC) $(CFLAGS) -DJACK_CORE_ONLY -I.. ../jack_detect.c jack_test.c -o $@
+
 .PHONY: run clean
-run: config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq_test
+run: config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq_test jack_test
 	./config_test
 	@echo "--- playstate ---"
 	./playstate_test
@@ -48,6 +51,8 @@ run: config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq
 	./charger_test
 	@echo "--- autoeq ---"
 	./autoeq_test
+	@echo "--- jack ---"
+	./jack_test
 
 clean:
-	rm -f config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq_test
+	rm -f config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq_test jack_test

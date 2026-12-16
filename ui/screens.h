@@ -408,7 +408,7 @@ void home_create(lv_obj_t *root);
 void home_set_clock(const char *t, const char *s);
 void home_set_art_enabled(int on);   /* 0 = the theme's Home pill shows no album art */
 void home_set_backdrop_enabled(int on);   /* 0 = no blurred cover behind Home (the theme's own background) */
-void home_set_status(int batt, int charging, int wifi, int bt);
+void home_set_status(int batt, int charging, int wifi, int bt, const char *jack);
 void home_set_weather(const char *text);
 /* weather.c */
 void weather_fetch_async(void);

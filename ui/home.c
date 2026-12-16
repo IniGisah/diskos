@@ -295,20 +295,35 @@ void home_set_weather(const char *text)
     lv_label_set_text(g_weather, t);
 }
 
-/* Update the top status row. batt 0-100, charging/wifi/bt are booleans. */
-void home_set_status(int batt, int charging, int wifi, int bt)
+/* Update the top status row. batt 0-100, charging/wifi/bt are booleans; jack is "3.5", "4.4", or "". */
+void home_set_status(int batt, int charging, int wifi, int bt, const char *jack)
 {
     if (!g_status) return;
-    char buf[80]; char *p = buf; *p = 0;
-    if (wifi) { p += sprintf(p, LV_SYMBOL_WIFI "  "); }
-    if (bt)   { p += sprintf(p, LV_SYMBOL_BLUETOOTH "  "); }
+    char buf[80];
+    size_t off = 0;
+    buf[0] = 0;
+    const char *sep = (wifi && bt && jack && jack[0]) ? " " : "  ";
+    if (jack && jack[0]) {
+        int n = snprintf(buf + off, sizeof(buf) - off, "%s%s", jack, sep);
+        if (n > 0 && (size_t)n < sizeof(buf) - off) off += (size_t)n;
+    }
+    if (wifi) {
+        int n = snprintf(buf + off, sizeof(buf) - off, LV_SYMBOL_WIFI "%s", sep);
+        if (n > 0 && (size_t)n < sizeof(buf) - off) off += (size_t)n;
+    }
+    if (bt) {
+        int n = snprintf(buf + off, sizeof(buf) - off, LV_SYMBOL_BLUETOOTH "%s", sep);
+        if (n > 0 && (size_t)n < sizeof(buf) - off) off += (size_t)n;
+    }
     const char *bs = batt >= 90 ? LV_SYMBOL_BATTERY_FULL :
                      batt >= 65 ? LV_SYMBOL_BATTERY_3 :
                      batt >= 40 ? LV_SYMBOL_BATTERY_2 :
                      batt >= 15 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
     /* while charging show just the bolt + % (the % gives the level); a bolt jammed against the
      * battery glyph looked mashed. Not charging -> the battery-level glyph. */
-    if (batt >= 0) p += sprintf(p, "%s %d%%", charging ? LV_SYMBOL_CHARGE : bs, batt);
+    if (batt >= 0 && off < sizeof(buf)) {
+        snprintf(buf + off, sizeof(buf) - off, "%s %d%%", charging ? LV_SYMBOL_CHARGE : bs, batt);
+    }
     ui_label_set_changed(g_status, buf);
 }
 

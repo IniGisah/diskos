@@ -231,6 +231,14 @@ static int normalize_store_key(const char *key, char out[24]){
         snprintf(out, 24, "WIRED");
         return 0;
     }
+    if(!strcasecmp(key, "WIRED_35")){
+        snprintf(out, 24, "WIRED_35");
+        return 0;
+    }
+    if(!strcasecmp(key, "WIRED_44")){
+        snprintf(out, 24, "WIRED_44");
+        return 0;
+    }
     char mac[13];
     if(autoeq_norm_mac(key, mac) == 0){
         snprintf(out, 24, "BT_%s", mac);

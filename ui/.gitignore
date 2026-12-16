@@ -30,6 +30,7 @@ tests/bt_test
 tests/avrcp_test
 tests/charger_test
 tests/autoeq_test
+tests/jack_test
 
 # UI and FreeType build products
 mq_ui
