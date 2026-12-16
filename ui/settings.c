@@ -235,13 +235,15 @@ static void apply_auto_time(int v){
 static unsigned g_ntp_handle;
 static lv_timer_t *g_ntp_timer;
 static void ntp_sync_poll_cb(lv_timer_t *t){
-    char out[256];
+    char out[512];
     int r = proc_poll(g_ntp_handle, out, sizeof out);
     if(r == 0) return;
     g_ntp_handle = 0;
     lv_timer_del(t);
     g_ntp_timer = NULL;
     time_t now = time(NULL);
+    fprintf(stderr, "ntp sync: r=%d now=%ld out=%.160s\n", r, (long)now, out);
+    fflush(stderr);
     if(r == PROC_COMPLETE && now >= 1600000000){
         ui_rtc_save_now();
         ui_clock_refresh();
@@ -267,9 +269,11 @@ static void apply_sync_time_now(int v){
         return;
     }
     g_ntp_handle = proc_start(
-        "ntpdate -u -b -t 4 pool.ntp.org time.cloudflare.com time.google.com >/dev/null 2>&1 || "
-        "ntpdate -u -b -t 4 0.cn.pool.ntp.org 1.cn.pool.ntp.org >/dev/null 2>&1",
-        12000, 256);
+        "/usr/bin/ntpdate -4 -u -b -p 1 -t 2 time.cloudflare.com 2>&1 || "
+        "/usr/bin/ntpdate -4 -u -b -p 1 -t 2 time.google.com 2>&1 || "
+        "/usr/bin/ntpdate -4 -u -b -p 1 -t 2 pool.ntp.org 2>&1 || "
+        "/usr/bin/ntpdate -4 -u -b -p 1 -t 2 0.cn.pool.ntp.org 2>&1",
+        15000, 512);
     if(!g_ntp_handle){
         ui_toast("Couldn't start time sync");
         return;
