@@ -4,6 +4,30 @@ All notable changes to diskOS are documented here.
 
 Entries follow the Keep a Changelog format, with Added, Changed, and Fixed categories where applicable.
 
+## [1.8.0] - 2026-12-16
+
+Feature release adding hardware SGM41513/CW2217 battery charge control and live mA telemetry, AutoEQ `.txt` import with per-device Bluetooth and per-jack wired EQ profiles, 3.5mm/4.4mm jack detection, manual internet NTP clock sync, idle power optimizations for Wi-Fi/BT/exFAT scanning, and updated hardware/RE documentation.
+
+### Added
+
+- **Hardware Charger Control & Live Battery Current** (`ui/charger_i2c.c`, `ui/power.c`, `ui/settings.c`, `ui/usage.c`, `ui/system.c`): Added SGM41513 (`i2c-2` `0x1a`) charge limit (60%/80%/85%/90%/95%/Off) with 5% hysteresis, "Charge to 100% Once", charge current limit, battery temp cutoff, and CW2217 (`i2c-2` `0x64`) live signed mA telemetry in Battery Usage History and Device Info.
+- **AutoEQ Importer & Per-Device / Per-Jack EQ** (`ui/autoeq.c`, `ui/eqcustom.c`, `ui/main.c`): Imports ParametricEQ/FixedBandEQ `.txt` files from `/tmp/sdcard/EQ` into custom PEQ slots with a shelf-filter warning dialog (Skip / Approximate / Cancel), persists custom slot names, and automatically switches EQ presets across Bluetooth MACs and wired jacks (`WIRED_35` / `WIRED_44` / `WIRED`).
+- **3.5mm & 4.4mm Jack Detection** (`ui/jack_detect.c`, `ui/home.c`, `ui/system.c`, `ui/main.c`): Polls verified kernel `/dev/gpio` (`pb20`) and `/dev/jz_adc_aux_2` with debounced hysteresis alongside `mq_player`, shows `3.5` / `4.4` on the Home status bar, reports `Audio Jack` in Device Info, and triggers per-jack EQ restoration on plug/unplug.
+- **Manual Internet Time Sync** (`ui/settings.c`): Added non-blocking **Sync Time Now** under **Settings > Device > Language and clock** using IPv4 single-sample `ntpdate` probes and persisting synced time to `/dev/rtc0`.
+- **Host Unit Tests** (`ui/tests/charger_test.c`, `ui/tests/autoeq_test.c`, `ui/tests/jack_test.c`, `ui/tests/usage_test.c`): Added deterministic ASan+UBSan suites for charger policy/I2C conversion, AutoEQ parsing/formatting, jack debounce/ADC thresholds, and Battery Usage History day resolution.
+
+### Changed
+
+- **Bluetooth TX Power & Inquiry Optimization** (`ui/bt.c`, `ui/main.c`): Switched Bluetooth TX mode to page-scan-only (`pscan`, `Discoverable=false`) and prefers BR/EDR discovery filtering with fallback.
+- **Wi-Fi Minimum Power Consumption & BT PM** (`ui/wifi.c`, `ui/wifi_logic.h`): Enabled Broadcom `wl mpc 1` and keeps `wl PM 2` during active Bluetooth audio.
+- **Faster exFAT Library Scanning** (`ui/scanner.c`): Classifies directory entries using `d_type` before calling `lstat()`.
+- **Verified Hardware & RE Docs** (`docs/HARDWARE.md`, `docs/RE_CATALOGUE.md`): Corrected CS43131 count to verified dual DACs (`3-0030` `/dev/cs43131` and `3-0032` `/dev/cs43131c`) and documented SGM41513/CW2217 I2C registers, jack detection ioctls, and V2.57 `mq_player` peaking-only PEQ biquad findings.
+
+### Fixed
+
+- **Battery Usage History When Clock Unset** (`ui/usage.c`, `ui/usage_logic.h`, `ui/main.c`): Shows saved history days with a `"Clock unset"` indicator instead of an empty dial when system time is `< 1600000000`, records the first sample immediately once the clock is set, recognizes CW2217 CV-phase charging current, and guards `hwclock -w` from overwriting the RTC with an unset 2020 clock.
+- **Bluetooth TX Discoverable Leak After `06c1`** (`ui/bt.c`, `ui/main.c`): Re-enforces `Discoverable=false` and `hciconfig hci0 pscan` after stock `mq_player` `06c1` initialization in TX mode.
+
 ## [1.7.1] - 2026-11-27
 
 Maintenance release fixing Wi-Fi DHCP lease deadlocks and Broadcom power management, A2DP Bluetooth TX/RX state switching, codec sync, and Bluetooth Receiver (Mode 2) readiness and handoff reliability, pointing in-app **Update diskOS** to `IniGisah/diskos`, and expanding Wi-Fi and host unit tests.
