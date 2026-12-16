@@ -36,6 +36,9 @@
 #include "custom_picker_ui.h"
 #include "custom_saver_overlay.h"
 #include "sqlite3.h"
+#include "procrun.h"
+#include "wifi.h"
+#include <time.h>
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -228,6 +231,55 @@ static void apply_auto_time(int v){
         return;
     }
     ui_toast("Applies after the next restart");        /* the player reads it only when it starts (see musicdb.c) */
+}
+static unsigned g_ntp_handle;
+static lv_timer_t *g_ntp_timer;
+static void ntp_sync_poll_cb(lv_timer_t *t){
+    char out[256];
+    int r = proc_poll(g_ntp_handle, out, sizeof out);
+    if(r == 0) return;
+    g_ntp_handle = 0;
+    lv_timer_del(t);
+    g_ntp_timer = NULL;
+    time_t now = time(NULL);
+    if(r == PROC_COMPLETE && now >= 1600000000){
+        ui_rtc_save_now();
+        ui_clock_refresh();
+        struct tm lt;
+        localtime_r(&now, &lt);
+        char msg[48];
+        snprintf(msg, sizeof msg, "Time synced (%02d:%02d)", lt.tm_hour, lt.tm_min);
+        ui_toast(msg);
+    } else if(r == PROC_TIMED_OUT){
+        ui_toast("Time sync timed out");
+    } else {
+        ui_toast("Time sync failed - check Wi-Fi");
+    }
+}
+static void apply_sync_time_now(int v){
+    (void)v;
+    if(g_ntp_handle){
+        ui_toast("Time sync already in progress");
+        return;
+    }
+    if(wifi_connectivity() == 0){
+        ui_toast("Connect to Wi-Fi first");
+        return;
+    }
+    g_ntp_handle = proc_start(
+        "ntpdate -u -b -t 4 pool.ntp.org time.cloudflare.com time.google.com >/dev/null 2>&1 || "
+        "ntpdate -u -b -t 4 0.cn.pool.ntp.org 1.cn.pool.ntp.org >/dev/null 2>&1",
+        12000, 256);
+    if(!g_ntp_handle){
+        ui_toast("Couldn't start time sync");
+        return;
+    }
+    ui_toast("Syncing time...");
+    g_ntp_timer = lv_timer_create(ntp_sync_poll_cb, 250, NULL);
+    if(!g_ntp_timer){
+        proc_cancel(g_ntp_handle);
+        g_ntp_handle = 0;
+    }
 }
 /* Artists grouping (stock "Artist / Album Artist", ARTIST_CLASS_TYPE via 0648): the player owns the value (mirrored
  * at startup); a send that fails puts the choice back so the menu never shows a grouping the player isn't using. */
@@ -891,6 +943,8 @@ static const setting_t TABLE[] = {
     /* ---- Device ---- */
     { "Device", "Language and clock", "Language",    ST_CHOICE, "language", 0,0,0, i18n_lang_names, LANG_COUNT, NULL, apply_language, LANG_EN },
     { "Device", "Language and clock", "Automatic Time", ST_TOGGLE, "auto_time", 0,1,1, NULL, 0, NULL, apply_auto_time, 1 },
+    { "Device", "Language and clock", "Sync Time Now", ST_ACTION, NULL, 0,0,0, NULL, 0, "Sync", apply_sync_time_now, 0,
+      "Sync clock from internet (NTP)" },
     { "Device", "Language and clock", "Set Date & Time", ST_ACTION, NULL, 0,0,0, NULL,0, LV_SYMBOL_RIGHT, apply_open_datetime, 0 },
     { "Device", "Language and clock", "Time Zone",   ST_CHOICE, "tz_idx", 0,0,0, TZ_LABEL, TZ_COUNT, NULL, apply_timezone, 0 },
     { "Device", "Language and clock", "24-Hour Time", ST_TOGGLE, "time_24h",  0,1,1, NULL, 0, NULL, apply_time, 1 },
