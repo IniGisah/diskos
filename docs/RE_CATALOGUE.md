@@ -459,3 +459,14 @@ do not send a raw route change during playback.
 Stock and diskOS expose 11 built-in EQ presets (0-10), including preset 9="Sibilance 1"
 and 10="Sibilance 2".
 The `0689` path (`ui_apply_eq`, range 0-20) selects them with `0689000C0009` / `0689000C000A`.
+
+---
+
+## 5f. V2.57 `mq_player` hardware, jack detection, and PEQ RE
+Static disassembly and live device probes against stock V2.57 `mq_player`:
+- **`0x4e8924` (`cs43131_init`):** Opens only `/dev/cs43131` and `/dev/cs43131c` (`O_RDWR`); `/dev/cs43131b` and `/dev/cs43131d` are unused strings and do not exist on `/sys/bus/i2c/devices/3-*`.
+- **`0x4083e4` / `0x4f2564` (3.5 mm jack detect):** `ioctl(fd, 0x2000477a, "pb20")` on `/dev/gpio` returns `1` plugged, `0` unplugged, debounced over 3 polls (`sltiu v0, v0, 3` at `0x4f25a8`).
+- **`0x4e22f4` / `0x4e2248` / `0x4f22d0` (4.4 mm jack detect, `adc_bal_det_handler`):** Opens `/dev/jz_adc_aux_2`, calls `ioctl(fd, 0x2000410b, 0)` (`0x4e22f4`), reads `uint32_t` mV (`0x4e2248`), classifies `mv >= 1501 || (mv >= 801 && mv <= 949)` as plugged and `1151 <= mv <= 1349` as unplugged, debounced over 4 polls (`sltiu a0, a0, 4` at `0x4f2334`). Does not emit an `/ui` mqueue frame.
+- **`0x4eb350` (gain / jack routing):** Checks 4.4 mm (`+52`) and 3.5 mm (`+53`) state; 4.4 mm takes precedence over 3.5 mm when both are plugged.
+- **`0x45b770` (PEQ biquad calculator) & callers (`0x45bc60`, `0x45bdd0`, `0x45bff0`):** Computes peaking EQ biquad coefficients unconditionally (`alpha = sin / (2*Q)`, `A = sqrt(10^(gain/20))`). `filterType` in `song.db` `PEQ` JSON (`0678`) has no low-shelf/high-shelf DSP implementation in V2.57 `mq_player`.
+- **`0x6d920c` / `0x6d9359` (`06c1` BT init):** Runs `hciconfig hci0 piscan` and sets BlueZ D-Bus `Discoverable = true` when initializing BT; `diskOS` re-applies `Discoverable = false` + `hciconfig hci0 pscan` after `06c1` in TX mode (`ui/bt.c`, `ui/main.c`).

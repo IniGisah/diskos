@@ -67,23 +67,19 @@ only the UI/state are on `/usr/data`.
 
 ## 4. Audio - the headline subsystem
 
-### 4.1 DACs - quad CS43131, fully balanced
-Four Cirrus **CS43131** chips on I2C bus 3:
+### 4.1 DACs - dual CS43131, balanced
+Two Cirrus **CS43131** chips on I2C bus 3 (verified on live hardware and V2.57 `mq_player` at `0x4e8924`):
 
 | I2C addr | sysfs name | /dev node (major) |
 |---|---|---|
 | 3-0030 | cs43131  | `/dev/cs43131`  (248) |
-| 3-0031 | cs43131b | `/dev/cs43131b` (247) |
-| 3-0032 | cs43131c | `/dev/cs43131c` (246) |
-| 3-0033 | cs43131d | `/dev/cs43131d` (245) |
+| 3-0032 | cs43131c | `/dev/cs43131c` (247) |
 
-dmesg tags include `cs43131_left_negetive` and `cs43131b_open` -> the four DACs are wired
-as **L+/L-/R+/R- (fully differential / balanced)**, two CS43131 per channel.
-The player has a 3.5 mm output and a 4.4 mm balanced output.
+Earlier notes listed four chips (`cs43131b`/`3-0031` and `cs43131d`/`3-0033`), which come from shared multi-product strings inside the driver/binary; `/dev/cs43131b`, `/dev/cs43131d`, `3-0031`, and `3-0033` do not exist on the Disc. Stock `mq_player` V2.57 opens only `/dev/cs43131` and `/dev/cs43131c`, wired for both the 3.5 mm single-ended output and the 4.4 mm balanced output (dual-mono differential CS43131 pair).
 
 Each CS43131 is a stereo DAC + integrated headphone amp; the family supports PCM to
 384 kHz and **DSD64/128/256**. Control is via a **custom FiiO `cs43131` kernel driver**
-exposing the four char devices above; stock `mq_player` drives them with **ioctl** (not
+exposing the two char devices above; stock `mq_player` drives them with **ioctl** (not
 ALSA controls). Raw `/dev/i2c-3` is also present as a fallback.
 
 ### 4.2 SoC I2S/DMA path - the streaming ceiling
@@ -117,6 +113,11 @@ mq_player ioctl path. `BAIC: baic start/stop` in dmesg marks I2S on/off per trac
 
 **Tools present:** `aplay`, `amixer`, `tinyplay`, `tinymix` - raw PCM playback is possible
 today (the DAC just has to already be configured for the rate).
+
+### 4.5 Headphone Jack Detection & PEQ DSP (verified on V2.57)
+- **3.5 mm jack:** `/dev/gpio` (misc char device `10, 53`), `ioctl(fd, 0x2000477a, "pb20")` returns `1` when plugged and `0` when unplugged (stock polls with 3-sample debounce).
+- **4.4 mm balanced jack:** `/dev/jz_adc_aux_2` (misc char device `10, 50`), `ioctl(fd, 0x2000410b, 0)` enables the channel and `read(fd, &mv, 4)` reads `uint32_t` millivolts. Stock `adc_bal_det_handler` (`0x4f22d0`) classifies `mv >= 1501` or `801..949` as plugged, `1151..1349` as unplugged, and holds state in the deadbands (4-sample debounce; 4.4 mm takes precedence over 3.5 mm when both are connected).
+- **PEQ DSP (`0x45b770`):** Stock `mq_player` V2.57 stores `filterType` in `song.db`'s `PEQ` table JSON, but its biquad coefficient calculator computes **peaking EQ unconditionally** (`0x45b770` has no low-shelf/high-shelf branch).
 
 ---
 
@@ -188,8 +189,10 @@ the hardware keys via event0.
 | **CW221X** (Cellwise) | 2-0064 | battery **fuel gauge** -> `/sys/class/power_supply/cw221X-bat` |
 | **AW35615** | 2-0022 | **USB-C PD / CC** controller (Type-C orientation + power delivery) |
 
-The fuel gauge exposes capacity and voltage. `/dev/usbcc_ioctl` is the PD/CC
-control path. Charging behavior depends on the board and driver configuration.
+The fuel gauge exposes capacity and voltage (note: sysfs `current_now` reads a coarse `0`/`1` flag rather than milliamps). Live-verified I2C registers on bus 2 (`I2C_SLAVE_FORCE`, bound by kernel drivers):
+- **SGM41513 (`2-001a`):** `REG01` (`CHG_CONFIG`, bit 4 enables charging), `REG02` (`ICHG` limit, bits `[5:0]` at 60 mA/step), `REG04` (`VREG`, bits `[7:3]` at 32 mV/step from 3856 mV), `REG07` (JEITA/TMR). `REG00` (`EN_HIZ` / `IINDPM`) must not be touched by UI userspace.
+- **CW2217 (`2-0064`):** registers `0x0e..0x0f` hold signed 16-bit big-endian current counts (`raw * 524 / 670` mA), verified live while sysfs `current_now` reports `0`.
+`/dev/usbcc_ioctl` is the PD/CC control path. Charging behavior depends on the board and driver configuration.
 
 ---
 
@@ -226,8 +229,7 @@ The stock player also provides a `storage_demo` card-reader gadget. Do not mount
 ## 10. Misc
 
 - **RTC:** `rtc0` present and correct - real hardware clock.
-- **ADC:** SoC SAR ADC, 6 aux channels (`/dev/jz_adc_aux_0..5`) - analog reads (e.g.
-  jack/line detect, if wired).
+- **ADC:** SoC SAR ADC, 6 aux channels (`/dev/jz_adc_aux_0..5`) - analog reads (channel 2 `/dev/jz_adc_aux_2` is the 4.4 mm balanced jack detector).
 - **Watchdog:** hardware `/dev/jz_watchdog`.
 - **LED:** **none.** `/sys/class/leds` is empty and there is **no physical LED** on the
   unit. The `RGB_LEVEL`/`RGB_STATUS` fields in mq_player's config blob
@@ -246,7 +248,7 @@ The stock player also provides a `storage_demo` card-reader gadget. Do not mount
 | LCDC overlay planes | 4 (fb0-3) | fb0 only | HW-composited static art/backdrops; rotation remains software |
 | I2S rate | 768k/64b/8ch | <=384k/DSD256 (DAC-limited) | none beyond DAC; already maxes the DAC |
 | DSD native + DoP | Yes | Yes | parity - reuse driver ioctls |
-| Quad balanced DACs | Yes | Yes | direct ioctl control for bit-perfect / HW volume |
+| Dual balanced DACs (2x CS43131) | Yes | Yes | direct ioctl control for bit-perfect / HW volume |
 | USB host (OTG) | Yes | Yes in V2.40/V2.57 (USB AUDIO) | Implemented in diskOS as USB Audio (mode 4) |
 | UAC2 gadget | Yes | Yes (UAC mode) | expose/control USB-DAC from diskOS |
 | USB-C PD | Yes (AW35615) | Charging | Power-role UI |
