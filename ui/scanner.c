@@ -2179,6 +2179,25 @@ static void walk(const char *dir, int depth){
         if(w<0 || w>=(int)sizeof path){
             g_skipped++; protect_root(dir, 1, "path-length"); continue;
         }
+        if(e->d_type == DT_DIR){
+            walk(path, depth + 1);
+            continue;
+        }
+        if(e->d_type == DT_REG){
+            if(is_audio(e->d_name)){
+                upsert_song(path, e->d_name);
+                continue;
+            }
+            int is_cue = has_ext(e->d_name, ".cue");
+            int is_iso = !is_cue && has_ext(e->d_name, ".iso");
+            if(!is_cue && !is_iso){
+                if(is_unsupported_audio(e->d_name)){
+                    pthread_mutex_lock(&g_mu); g_unsupported++; pthread_mutex_unlock(&g_mu);
+                }
+                continue;   /* non-audio file (art, lyrics, text): skip lstat() on cold exFAT cache */
+            }
+            /* .cue/.iso: keep exact lstat() ENOENT/protect_root check before recording. */
+        }
         struct stat st;
         /* Failing the whole scan on ANY per-file lstat error was the killer bug: every real exFAT SD
          * has entries that readdir lists but lstat can't resolve (ENOENT) - orphaned entries and, on
