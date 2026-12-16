@@ -45,8 +45,10 @@ extern int ui_screen_backlight_on(void);
  * patch with `brcm_patchram_plus ... --patchram <BCM4343A1...hcd> /dev/ttyS0` @3Mbaud
  * to create a working hci0 - nothing attaches hci0 at boot (bcmdhd.ko only loads the
  * driver/GPIOs). Without that patchram step inquiry/scan is broken, which is why our
- * earlier bluez-only bring-up scanned poorly. bt_enable() now mirrors stock exactly:
- * patchram -> /usr/project/bluetoothd (a2dp,avrcp,source) -> hciconfig up/piscan/class
+ * earlier bluez-only bring-up scanned poorly. bt_enable() now mirrors stock except
+ * TX mode uses `pscan` (page scan only, no inquiry scan) to save idle power, while
+ * BT Receiver mode (`modelock.c`) enables `piscan` so phones can discover the Disc:
+ * patchram -> /usr/project/bluetoothd (a2dp,avrcp,source) -> hciconfig up/pscan/class
  * -> bluetoothctl agent. `bluetoothctl` drives scan/pair/connect; `bluealsa` is the
  * a2dp-source audio engine (SBC/LDAC).  Layout matches the Wi-Fi page (control row in the
  * centre band; the list carries on/scanning/empty state; connected checkmark row taps
@@ -431,6 +433,7 @@ static void bt_ensure_services(void){
         "[ ! -e /tmp/bt_enabling ] || exit 0; "
         "pidof bluetoothd >/dev/null 2>&1 || exit 0; "
         "hciconfig hci0 2>/dev/null | grep -q RUNNING || exit 0; "
+        "hciconfig hci0 pscan 2>/dev/null; "
         "if ! pidof bluealsa bluealsa-custom >/dev/null 2>&1; then "
         "  BA=bluealsa; [ -x /opt/diskos/bin/bluealsa ] && BA=/opt/diskos/bin/bluealsa; "
         "  \"$BA\" -S --device=hci0 --profile=a2dp-source --sbc-quality=medium "
@@ -1094,7 +1097,7 @@ static void bt_enable(void){
         "    ok || exit; "
         "    dbus-send --system --dest=org.bluez /org/bluez/hci0 org.freedesktop.DBus.Properties.Set "
         "      string:org.bluez.Adapter1 string:Powered variant:boolean:true >/dev/null 2>&1 || bluetoothctl power on >/dev/null 2>&1; "
-        "    hciconfig hci0 piscan 2>/dev/null; hciconfig hci0 class 0x200414 2>/dev/null; "
+        "    hciconfig hci0 pscan 2>/dev/null; hciconfig hci0 class 0x200414 2>/dev/null; "
         "    ok || exit; "
         "    if ! pidof bluealsa bluealsa-custom >/dev/null 2>&1; then "
         "      BA=bluealsa; [ -x /opt/diskos/bin/bluealsa ] && BA=/opt/diskos/bin/bluealsa; "
@@ -2486,12 +2489,14 @@ static void scan_timer_cb(lv_timer_t *t){
     bt_status_note_sync();
 }
 static void scan_abort(void){
+    int was_scanning = (g_scan_timer != NULL);
     if(g_scan_timer){ lv_timer_del(g_scan_timer); g_scan_timer = NULL; }
     if(g_scan_live_timer){ lv_timer_del(g_scan_live_timer); g_scan_live_timer = NULL; }
     if(g_scanpoll_timer){ lv_timer_del(g_scanpoll_timer); g_scanpoll_timer = NULL; }
     if(g_scanwait_timer){ lv_timer_del(g_scanwait_timer); g_scanwait_timer = NULL; }
     g_scan_pending = 0;
     rescan_spin_set(0);
+    if(was_scanning) bg_system("bluetoothctl scan off >/dev/null 2>&1 &");
     pthread_mutex_lock(&g_scan_mu);
     g_scan_gen++; g_scan_running = 0; g_scan_n = 0; g_scan_done = 0;
     pthread_mutex_unlock(&g_scan_mu);
@@ -2505,7 +2510,13 @@ static void start_scan(void){
     } else {
         list_msg_scanning();
     }
-    bg_system("bluetoothctl --timeout 13 scan on >/dev/null 2>&1 &");
+    /* Prefer BR/EDR transport discovery so dual-mode headphones do not pair over BLE without A2DP;
+     * fall back to plain bluetoothctl scan on if stock bluetoothctl lacks `menu scan`. */
+    bg_system("(if printf 'menu scan\\ntransport bredr\\nback\\nquit\\n' | bluetoothctl 2>/dev/null | grep -qiE 'SetDiscoveryFilter|transport'; then "
+              "  (printf 'menu scan\\ntransport bredr\\nback\\nscan on\\n'; sleep 13; printf 'scan off\\nquit\\n') | bluetoothctl >/dev/null 2>&1; "
+              "else "
+              "  bluetoothctl --timeout 13 scan on >/dev/null 2>&1; "
+              "fi) &");
     if(g_scan_timer) lv_timer_del(g_scan_timer);
     g_scan_timer = lv_timer_create(scan_timer_cb, 13500, NULL);
     lv_timer_set_repeat_count(g_scan_timer, 1);
