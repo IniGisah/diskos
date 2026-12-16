@@ -430,9 +430,11 @@ static void bt_ensure_services(void){
     if(ui_get_source_mode() == 2) return;
     if(access("/tmp/bt_enabling", F_OK) == 0) return;
     bg_system(
-        "[ ! -e /tmp/bt_enabling ] || exit 0; "
+        "[ ! -e /tmp/bt_enabling ] && [ ! -e /tmp/.diskos_bt_rx ] || exit 0; "
         "pidof bluetoothd >/dev/null 2>&1 || exit 0; "
         "hciconfig hci0 2>/dev/null | grep -q RUNNING || exit 0; "
+        "dbus-send --system --dest=org.bluez /org/bluez/hci0 org.freedesktop.DBus.Properties.Set "
+        "  string:org.bluez.Adapter1 string:Discoverable variant:boolean:false >/dev/null 2>&1; "
         "hciconfig hci0 pscan 2>/dev/null; "
         "if ! pidof bluealsa bluealsa-custom >/dev/null 2>&1; then "
         "  BA=bluealsa; [ -x /opt/diskos/bin/bluealsa ] && BA=/opt/diskos/bin/bluealsa; "
@@ -442,6 +444,18 @@ static void bt_ensure_services(void){
         "if command -v bt-agent >/dev/null 2>&1; then "
         "  pidof bt-agent fiio_bluetoothctl >/dev/null 2>&1 || bt-agent -c NoInputNoOutput -d >/dev/null 2>&1 & "
         "fi");
+}
+/* Re-apply page-scan-only (non-discoverable) in TX mode after mq_player 06c1 / route_bt,
+ * because stock mq_player sets Discoverable=true and `hciconfig hci0 piscan` asynchronously. */
+void bt_enforce_tx_pscan(void){
+    if(ui_get_source_mode() == 2) return;
+    bg_system(
+        "sleep 1; "
+        "[ ! -e /tmp/.diskos_bt_rx ] && [ ! -e /tmp/bt_enabling ] || exit 0; "
+        "hciconfig hci0 2>/dev/null | grep -q RUNNING || exit 0; "
+        "dbus-send --system --dest=org.bluez /org/bluez/hci0 org.freedesktop.DBus.Properties.Set "
+        "  string:org.bluez.Adapter1 string:Discoverable variant:boolean:false >/dev/null 2>&1; "
+        "hciconfig hci0 pscan 2>/dev/null");
 }
 /* Stock V2.57 codec menu: mq_ui 0x455bd0, payloadless VALUE1 0..4.
  * diskOS extends this with aptX (5) and aptX-HD (6). */
@@ -968,6 +982,7 @@ static int bt_player_sync_on(void){
     if(send_res != 0) return 0;
 
     bt_player_spawn_dbsync(caps, 1);
+    bt_enforce_tx_pscan();
     return 1;
 }
 
@@ -1112,6 +1127,9 @@ static void bt_enable(void){
         "      fi; "
         "    fi; "
         "  fi; "
+        "  dbus-send --system --dest=org.bluez /org/bluez/hci0 org.freedesktop.DBus.Properties.Set "
+        "    string:org.bluez.Adapter1 string:Discoverable variant:boolean:false >/dev/null 2>&1; "
+        "  hciconfig hci0 pscan 2>/dev/null; "
         "  bluetoothctl pairable on >/dev/null 2>&1; "
         "  pidof diskos-avrcpd >/dev/null 2>&1 || ("
         "    if [ -x /opt/diskos/bin/diskos-avrcpd ]; then /opt/diskos/bin/diskos-avrcpd >/dev/null 2>&1 & "

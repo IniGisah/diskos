@@ -205,6 +205,7 @@ void bt_output_resume_after_rx(int allow_bt_output);
 void bt_notify_player_restart(void);   /* player restarted: forget stale auto-route so the poll re-routes */
 void bt_note_routed(const char *mac);  /* bt_prepare finished routing -> latch autoroute MAC */
 int  bt_note_route_failed(const char *mac); /* bt_prepare failed -> return 1 if toast should be suppressed */
+void bt_enforce_tx_pscan(void);        /* enforce TX pscan + Discoverable=false after mq_player 06c1 */
 int  ui_player_settling(void);         /* 1 while the player is still in its post-restart late-init settle window */
 void library_open_album(const char *name);
 void library_open_artist(const char *name);

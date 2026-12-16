@@ -1195,6 +1195,7 @@ static int route_bt(const char *mac, int automatic){
         ui_bt_codec_sync_after_route(norm, want_codec);
     }
     eq_restore_for_output(norm);
+    bt_enforce_tx_pscan();
     fprintf(stderr,"route BT %s (playing=%d pos=%ldms)\n", norm, was_playing, st.position_ms); fflush(stderr);
     return 0;
 }
