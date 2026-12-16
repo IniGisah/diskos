@@ -5,6 +5,9 @@
 #include "system.h"
 #include "config.h"
 #include "ota_policy.h"
+#ifndef SYSTEM_CORE_ONLY
+#include "charger_i2c.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -204,7 +207,6 @@ int sys_about_collect(const sys_paths_t *pp, const char *diskos_id, sys_about_ro
     }
 #ifndef SYSTEM_CORE_ONLY
     {
-        #include "charger_i2c.h"
         int ma = charger_last_ma();
         if(ma != CHARGER_MA_UNAVAILABLE) add_row(rows, &n, max, "Battery Current", "%+d mA", ma);
     }
@@ -338,7 +340,7 @@ static const char *const RESET_KEYS[] = {
     "outdoor", "boot_default", "weather_on", "weather_loc", "artcache", "sleep_idx", "sleep_action", "idle_off_idx",
     "qs_transport", "track_numbers", "song_art", "album_view", "online_art", "online_lyrics", "ota_auto",
     "custom_ov_mask", "custom_ov_font", "custom_ov_pos",
-    "charge_limit_pct", "charge_current", "charge_temp_max", NULL
+    "charge_limit_pct", "charge_current", "charge_temp_max", "bt_per_dev_eq", NULL
 };
 int sys_reset_match(const char *key){
     if(!key) return 0;

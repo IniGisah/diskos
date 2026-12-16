@@ -42,6 +42,7 @@
 #include "file_observer.h"
 #include "radio_monitor.h"
 #include "bt_avrcp.h"
+#include "autoeq.h"
 #include "lvgl/src/misc/lv_timer_private.h"
 #include "i18n.h"
 #include "anim.h"
@@ -656,6 +657,7 @@ int ui_apply_eq(int preset){
  * Applies the preset, and ONLY on a successful send persists eq_preset + remembers the last non-off
  * preset (eq_last) for the drawer's A/B toggle. Returns 0 on success, -1 if the send failed (nothing
  * persisted, so callers can keep their previous state). */
+static int g_eq_auto_applying = 0;
 int ui_eq_select(int preset){
     if(preset < 0) preset = 0;
     if(preset > 20) preset = 20;
@@ -664,7 +666,20 @@ int ui_eq_select(int preset){
     if(preset > 0) cfg_set_int_deferred("eq_last", preset);
     cfg_set_int_deferred("eq_preset", preset);
     cfg_commit();   /* rollback both keys on failure; the save-error poll reports it */
+    if(!g_eq_auto_applying && cfg_get_int("bt_per_dev_eq", 1)){
+        const char *mac = ui_route_mac();
+        autoeq_map_set((mac && mac[0]) ? mac : "WIRED", preset);
+    }
     return 0;
+}
+static void eq_restore_for_output(const char *mac){
+    if(!cfg_get_int("bt_per_dev_eq", 1)) return;
+    int saved = autoeq_map_get((mac && mac[0]) ? mac : "WIRED");
+    if(saved >= 0 && saved <= 20 && saved != cfg_get_int("eq_preset", 0)){
+        g_eq_auto_applying = 1;
+        ui_eq_select(saved);
+        g_eq_auto_applying = 0;
+    }
 }
 
 /* --- Audio/DAC cluster (commands reverse-engineered 2026-06-30, RE_CATALOGUE section 5c) ---------
@@ -1055,6 +1070,7 @@ static void bt_prepare_tick(void){
         route_loss_reset(); route_state_save(g_bt_prepare.mac); g_startup_route_checked = 1;
         ui_bt_live_codec_observe(g_bt_prepare.mac, (int)g_bt_prepare.observed_codec, 0);
         bt_note_routed(g_bt_prepare.mac);
+        eq_restore_for_output(g_bt_prepare.mac);
     } else if(g_bt_prepare.phase == BP_FAILED){
         fprintf(stderr, "bt prepare %llu failed from=%d was=%d queried=%d sel=%d obs=%u qual=%d perm=%d cur(st=%d tr=%d conf=%d prov=%d gen=%u) rep(st=%d tr=%d conf=%d prov=%d gen=%u ser=%u)\n",
                 (unsigned long long)g_bt_prepare.attempt, before, g_bt_prepare.was_playing,
@@ -1178,6 +1194,7 @@ static int route_bt(const char *mac, int automatic){
     if(want_codec > 0 && want_codec < BT_CODEC_N){
         ui_bt_codec_sync_after_route(norm, want_codec);
     }
+    eq_restore_for_output(norm);
     fprintf(stderr,"route BT %s (playing=%d pos=%ldms)\n", norm, was_playing, st.position_ms); fflush(stderr);
     return 0;
 }
@@ -1249,6 +1266,7 @@ static int route_analog_impl(int force, int resume_playing){
     if(atomic_load(&g_source_mode) == 4) g_source_mode = 0;
     route_state_remove();
     ui_bt_route_prepare_cancel();
+    eq_restore_for_output(NULL);
     fprintf(stderr,"route analog (playing=%d resume=%d)\n", was_playing, resume_playing); fflush(stderr);
     return 0;
 }

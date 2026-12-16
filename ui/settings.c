@@ -404,6 +404,7 @@ static void radio_switch_paint(const radio_row_t *r, lv_obj_t *sw){
 }
 static void apply_workmode(int v){ (void)v; modes_open(); }  /* opens SCR_WORKMODE (source-mode picker) */
 static void apply_eq_custom(int v){ (void)v; screen_show(SCR_EQ); }  /* opens Custom EQ */
+static void apply_import_autoeq(int v){ (void)v; eqcustom_open_import(); }
 static void apply_qsconfig(int v){ (void)v; screen_show(SCR_QSCONFIG); }  /* opens Quick Settings tile picker */
 
 /* ---- Default-UI preference + Restart ------------------------------------- *
@@ -813,6 +814,10 @@ static const setting_t TABLE[] = {
     /* ---- Audio ---- */
     { "Audio", "Equalizer", "Equalizer",   ST_CHOICE, "eq_preset", 0,0,0, OPT_EQ,  21, NULL, apply_eq,   0 },
     { "Audio", "Equalizer", "Custom EQ",    ST_ACTION, NULL, 0,0,0, NULL,0, LV_SYMBOL_RIGHT, apply_eq_custom, 0 },
+    { "Audio", "Equalizer", "Import AutoEQ", ST_ACTION, NULL, 0,0,0, NULL,0, LV_SYMBOL_RIGHT, apply_import_autoeq, 0,
+      "Load .txt from /EQ on SD card" },
+    { "Audio", "Equalizer", "Per-Device EQ", ST_TOGGLE, "bt_per_dev_eq", 0,1,1, NULL, 0, NULL, NULL, 1,
+      "Remember EQ per BT device & wired" },
     { "Audio", "Sound", "Gain",        ST_TOGGLE, "audio_gain",   0,0,0, OPT_GAIN, 2, NULL, apply_gain, 0,
       "For demanding headphones" },
     { "Audio", "Sound", "DAC Filter",  ST_CHOICE, "audio_filter", 0,0,0, OPT_DFILTER, 6, NULL, apply_dac_filter, 1,

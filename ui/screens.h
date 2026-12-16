@@ -115,6 +115,7 @@ int  ui_take_art_force(void);          /* 1 once when a cover redo is pending (m
 void chapters_open(void);            /* load the current book's chapters + show SCR_CHAPTERS (books.c) */
 void tune_create(lv_obj_t *root);
 void eqcustom_create(lv_obj_t *root);
+void eqcustom_open_import(void);
 void colorpick_create(lv_obj_t *root);    /* accent colour picker screen */
 void colorpick_open(void);                /* seed sliders from cfg + show */
 void modes_create(lv_obj_t *root);        /* Audio Source picker screen (stock: Working mode) */

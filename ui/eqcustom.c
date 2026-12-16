@@ -8,9 +8,16 @@
 #include "fwcaps.h"
 #include "ipc.h"
 #include "i18n.h"
+#include "autoeq.h"
+#include "sdio.h"
+#include "ui_dialog.h"
+#include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
 
 /* Ten-band graphic EQ. Older players use the existing cfg/write-and-select path.
  * V2.57 uses stock single-control commands and treats song.db as authoritative. */
@@ -29,6 +36,7 @@ static lv_obj_t *g_bval[NBAND];          /* band value labels */
 static lv_obj_t *g_master;               /* master gain slider */
 static lv_obj_t *g_mval;                 /* master value label */
 static lv_obj_t *g_slotlbl;              /* "USER1" selector label */
+static lv_obj_t *g_slotname;             /* optional AutoEQ imported name */
 static int       g_curve_known;          /* editing requires a successful slot read; a failed refresh keeps
                                           * the previously displayed curve and its slot identity */
 static int       g_slot_parametric = 0;  /* 1 when the loaded stock slot uses parametric params (filterType/Q/
@@ -208,6 +216,22 @@ static int peq_same(const mdb_peq_snapshot *a, const mdb_peq_snapshot *b){
     }
     return 1;
 }
+static void slot_label_sync(void){
+    if(!g_slotlbl) return;
+    char b[16], nm[AUTOEQ_NAME_MAX];
+    snprintf(b, sizeof b, "USER%d", g_slot - 10);
+    lv_label_set_text(g_slotlbl, b);
+    if(!g_slotname) return;
+    if(autoeq_slot_name_get(g_slot, nm, sizeof nm) == 0 && nm[0]){
+        lv_label_set_text(g_slotname, nm);
+        lv_obj_remove_flag(g_slotname, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(g_slotlbl, LV_ALIGN_TOP_MID, 0, -1);
+    } else {
+        lv_obj_add_flag(g_slotname, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(g_slotlbl, LV_ALIGN_CENTER, 0, 0);
+    }
+}
+
 /* One outstanding operation. Each poll ends its transaction so delayed player writes
  * become visible. Never show the dragged value as a confirmed save. No cfg curve on V257. */
 static void peq_wait(int selecting, int slot){
@@ -228,9 +252,15 @@ static void peq_poll(lv_timer_t *t){
     if(r == 1 && (g_peq_pending == 1 || (done && !peq_same(&row, &g_peq)))){
         if(g_peq_pending == 1){
             g_slot = g_peq_slot; cfg_set_int("eq_slot", g_slot);
-            if(g_slotlbl){ char b[16]; snprintf(b, sizeof b, "USER%d", g_slot-10); lv_label_set_text(g_slotlbl, b); }
+            slot_label_sync();
         }
         g_peq = row; show_curve(row.gains, row.master); g_curve_known = 1; g_slot_parametric = 0;
+    } else if(r == 0 && g_peq_pending == 1){
+        /* Parametric / AutoEQ slot on V2.57: preserve without flattening. */
+        g_slot = g_peq_slot; cfg_set_int("eq_slot", g_slot);
+        slot_label_sync();
+        g_curve_known = 0; g_slot_parametric = 1;
+        show_curve(NULL, 0);
     } else if(lv_tick_elaps(g_peq_started) < 2000 && g_peq_gen == ipc_generation()) return;
     else ui_toast(tr("Couldn't apply EQ"));
     g_peq_pending = 0; g_peq_timer = NULL; lv_timer_del(t);
@@ -281,7 +311,7 @@ static void set_slot(int slot){
     if(!load_slot(slot)) return;
     g_slot = slot;
     cfg_set_int("eq_slot", g_slot);
-    if(g_slotlbl){ char b[16]; snprintf(b,sizeof b,"USER%d", g_slot-10); lv_label_set_text(g_slotlbl, b); }
+    slot_label_sync();
     if(!fw_custom_peq_writable()) return;               /* view-only: show the slot's curve, select nothing */
     if(slot_has_cfg(g_slot) && !g_slot_foreign){
         if(!apply_now()) ui_toast("Couldn't apply EQ");   /* our curve, DB agrees -> write back + select */
@@ -295,10 +325,17 @@ static void peq_open(int slot){
     if(g_peq_pending || g_drag_slot >= 0) return;
     if(cfg_get_int("eq_preset", -1) != slot || mdb_peq_selected() != slot){ set_slot(slot); return; }
     if(!load_slot(slot)) return;
-    if(!g_curve_known){ ui_toast(tr("Couldn't apply EQ")); return; }
+    if(!g_curve_known){
+        if(!g_slot_parametric) ui_toast(tr("Couldn't apply EQ"));
+        g_slot = slot; g_peq_gen = ipc_generation();
+        cfg_set_int("eq_slot", slot);
+        slot_label_sync();
+        if(g_slot_parametric) show_curve(NULL, 0);
+        return;
+    }
     g_slot = slot; g_peq_gen = ipc_generation();
     cfg_set_int("eq_slot", slot);
-    if(g_slotlbl){ char b[16]; snprintf(b, sizeof b, "USER%d", slot-10); lv_label_set_text(g_slotlbl, b); }
+    slot_label_sync();
 }
 
 /* A press the input layer reset without a release must not block navigation forever. */
@@ -348,7 +385,24 @@ static void band_release_cb(lv_event_t *e){
 
 static void flat_cb(lv_event_t *e){
     if(lv_event_get_code(e)!=LV_EVENT_CLICKED) return;
-    if(fw_peq_band_edit()){ peq_edit(0, 1); return; }
+    if(fw_peq_band_edit()){
+        if(!g_peq_pending && g_slot_parametric){
+            if(g_peq_gen != ipc_generation() || cfg_get_int("eq_preset", g_slot) != g_slot || mdb_peq_selected() != g_slot){
+                ui_toast(tr("Couldn't apply EQ")); return;
+            }
+            memset(&g_expected, 0, sizeof g_expected);
+            g_peq_flat = 1;
+            if(peq_send_flat() != 0){ ui_toast(tr("Couldn't apply EQ")); return; }
+            autoeq_slot_name_set(g_slot, NULL);
+            slot_label_sync();
+            peq_wait(0, g_slot);
+            return;
+        }
+        autoeq_slot_name_set(g_slot, NULL);
+        slot_label_sync();
+        peq_edit(0, 1);
+        return;
+    }
     if(!fw_custom_peq_writable()){ ui_toast("Custom EQ: not on this firmware yet"); return; }
     /* LV_ANIM_OFF so the slider VALUES are actually 0 when apply_now() reads them below - with
      * LV_ANIM_ON the sliders are still mid-animation and apply_now() would send the old/intermediate
@@ -362,7 +416,12 @@ static void flat_cb(lv_event_t *e){
     /* apply FIRST; persist the flat curve (to the current slot) only if it reached the player.
      * Flat is an explicit user choice, so it is allowed even after a failed read - and it makes the
      * slot's curve known again (flat), so a following band edit persists normally. */
-    if(apply_now()){ persist_slot(g_slot); g_curve_known = 1; }
+    if(apply_now()){
+        persist_slot(g_slot);
+        g_curve_known = 1;
+        autoeq_slot_name_set(g_slot, NULL);
+        slot_label_sync();
+    }
     else ui_toast("Couldn't apply EQ");
 }
 
@@ -370,7 +429,7 @@ static void band_press_cb(lv_event_t *e){ (void)e; g_drag_slot = g_slot; }
 static void peq_delete_cb(lv_event_t *e){
     (void)e;
     if(g_peq_timer){ lv_timer_del(g_peq_timer); g_peq_timer = NULL; }
-    g_peq_pending = 0; g_curve_known = 0; g_drag_slot = -1; g_slotlbl = NULL;
+    g_peq_pending = 0; g_curve_known = 0; g_drag_slot = -1; g_slotlbl = NULL; g_slotname = NULL;
 }
 
 /* one EQ column: value label on top, vertical slider, freq label below. idx==NBAND = master.
@@ -431,29 +490,321 @@ static void view_only_slider(lv_obj_t *sl){
     ui_on(col, view_only_tap_cb, LV_EVENT_CLICKED, NULL, "eqcustom.view_only", UI_CORE);
 }
 
+/* ---- AutoEQ .txt importer (/tmp/sdcard/EQ/*.txt) --------------------------------------------------------------- */
+#define AUTOEQ_SD_DIR   "/tmp/sdcard/EQ"
+#define AUTOEQ_MAX_FILE (64 * 1024)
+#define AUTOEQ_MAX_LIST 64
+
+static lv_obj_t *g_import_scrim;
+static char     *g_pending_text;
+static char      g_pending_name[AUTOEQ_NAME_MAX];
+static int       g_pending_slot = SLOT_MIN;
+
+static void import_dlg_deleted(lv_event_t *e){
+    if(lv_event_get_target(e) == g_import_scrim) g_import_scrim = NULL;
+}
+
+static void import_close(void){
+    if(g_import_scrim){
+        lv_obj_t *s = g_import_scrim;
+        g_import_scrim = NULL;
+        lv_obj_delete_async(s);
+    }
+    free(g_pending_text);
+    g_pending_text = NULL;
+}
+
+static void import_cancel_cb(lv_event_t *e){
+    if(lv_event_get_code(e) == LV_EVENT_CLICKED) import_close();
+}
+
+static int apply_autoeq_preset(int slot, const autoeq_preset_t *p){
+    if(!fw_custom_peq_writable() || slot < SLOT_MIN || slot > SLOT_MAX) return -1;
+    if(fw_peq_band_edit()){
+        if(ui_eq_select(slot) < 0) return -1;
+        if(ipc_send_cmd("0675000C0000") != 0) return -1;
+        for(int i = 0; i < NBAND; i++){
+            char frame[200];
+            const autoeq_band_t *b = (i < p->count) ? &p->bands[i] : NULL;
+            if(autoeq_format_band_frame(i, b, frame, sizeof frame) != 0) return -1;
+            if(ipc_send_cmd(frame) != 0) return -1;
+        }
+        char mframe[20];
+        if(autoeq_format_master_frame(p->preamp_db, mframe, sizeof mframe) != 0) return -1;
+        if(ipc_send_cmd(mframe) != 0) return -1;
+        return 0;
+    }
+    char json[1200];
+    if(autoeq_format_peq_json(p, json, sizeof json) != 0) return -1;
+    if(!mdb_set_peq(slot, p->preamp_db, json)) return -1;
+    if(ui_eq_select(slot) < 0) return -1;
+    return 0;
+}
+
+static void finish_autoeq_import(const char *text, const char *disp_name, int slot, int include_shelves){
+    autoeq_preset_t p;
+    if(autoeq_parse(text, include_shelves, &p) != 0 || p.count == 0){
+        ui_toast(tr("No usable EQ bands in file"));
+        return;
+    }
+    if(apply_autoeq_preset(slot, &p) != 0){
+        ui_toast(tr("Couldn't apply EQ"));
+        return;
+    }
+    autoeq_slot_name_set(slot, disp_name);
+    g_slot = slot;
+    cfg_set_int("eq_slot", g_slot);
+    if(g_slotlbl){
+        load_slot(g_slot);
+        slot_label_sync();
+        if(g_slot_parametric) show_curve(NULL, 0);
+    }
+    char msg[96];
+    if(!include_shelves && p.shelf_count > 0){
+        snprintf(msg, sizeof msg, "Imported %s -> USER%d (%d shelf skipped)", disp_name, slot - 10, p.shelf_count);
+    } else if(include_shelves && p.shelf_count > 0){
+        snprintf(msg, sizeof msg, "Imported %s -> USER%d (approx)", disp_name, slot - 10);
+    } else {
+        snprintf(msg, sizeof msg, "Imported %s -> USER%d", disp_name, slot - 10);
+    }
+    ui_toast(msg);
+}
+
+static void shelf_skip_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED || !g_pending_text) return;
+    char *txt = g_pending_text; g_pending_text = NULL;
+    char nm[AUTOEQ_NAME_MAX]; snprintf(nm, sizeof nm, "%s", g_pending_name);
+    int slot = g_pending_slot;
+    import_close();
+    finish_autoeq_import(txt, nm, slot, 0);
+    free(txt);
+}
+
+static void shelf_approx_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED || !g_pending_text) return;
+    char *txt = g_pending_text; g_pending_text = NULL;
+    char nm[AUTOEQ_NAME_MAX]; snprintf(nm, sizeof nm, "%s", g_pending_name);
+    int slot = g_pending_slot;
+    import_close();
+    finish_autoeq_import(txt, nm, slot, 1);
+    free(txt);
+}
+
+static void show_shelf_warning_dialog(const autoeq_preset_t *preview){
+    ui_dialog_cfg_t cfg = { .width = 296, .margin = 6, .scrim = 1, .actions = 1, .fit_width = 1 };
+    ui_dialog_t d = ui_dialog_create(lv_layer_top(), &cfg);
+    g_import_scrim = d.scrim;
+    lv_obj_add_event_cb(d.scrim, import_dlg_deleted, LV_EVENT_DELETE, NULL);
+    ui_on(d.scrim, import_cancel_cb, LV_EVENT_CLICKED, NULL, "eqcustom.shelf_scrim", UI_CORE);
+
+    lv_obj_t *ttl = ui_dialog_label(&d, tr("Shelf Filters Detected"));
+    lv_obj_set_style_text_font(ttl, TF(UI_16), 0);
+    lv_obj_set_style_text_color(ttl, TC(TEXT_PRIMARY), 0);
+
+    char body[192];
+    snprintf(body, sizeof body,
+             "%d shelf filter(s) (LSC/HSC) found. Stock EQ only supports peaking filters.",
+             preview->shelf_count);
+    lv_obj_t *bl = ui_dialog_label(&d, body);
+    lv_obj_set_style_text_font(bl, TF(UI_14), 0);
+    lv_obj_set_style_text_color(bl, TC(TEXT_SECONDARY), 0);
+
+    ui_dialog_button(&d, tr("Skip"), THEME_CLR_TEXT_SECONDARY, shelf_skip_cb, "eqcustom.shelf_skip");
+    ui_dialog_button(&d, tr("Approximate"), THEME_CLR_ACCENT_EMPHASIS, shelf_approx_cb, "eqcustom.shelf_approx");
+    ui_dialog_button(&d, tr("Cancel"), THEME_CLR_TEXT_MUTED, import_cancel_cb, "eqcustom.shelf_cancel");
+    ui_dialog_finalize(&d);
+}
+
+static char *read_sd_text_file(const char *path){
+    if(!sd_io_begin()) return NULL;
+    FILE *f = fopen(path, "rb");
+    if(!f){ sd_io_end(); return NULL; }
+    char *buf = malloc(AUTOEQ_MAX_FILE + 1);
+    size_t got = 0;
+    if(buf){
+        got = fread(buf, 1, AUTOEQ_MAX_FILE, f);
+        buf[got] = 0;
+    }
+    fclose(f);
+    sd_io_end();
+    if(buf && got == 0){ free(buf); return NULL; }
+    return buf;
+}
+
+typedef struct {
+    char name[128];
+} eq_file_item_t;
+
+static int eq_file_cmp(const void *a, const void *b){
+    return strcasecmp(((const eq_file_item_t *)a)->name, ((const eq_file_item_t *)b)->name);
+}
+
+static void import_row_deleted(lv_event_t *e){
+    free(lv_event_get_user_data(e));
+}
+
+static void import_file_pick_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    const char *fname = (const char *)lv_event_get_user_data(e);
+    if(!fname || !*fname) return;
+    char path[320];
+    snprintf(path, sizeof path, "%s/%s", AUTOEQ_SD_DIR, fname);
+    char disp[AUTOEQ_NAME_MAX];
+    autoeq_display_name_from_filename(fname, disp, sizeof disp);
+    int slot = g_pending_slot;
+
+    import_close();
+    char *text = read_sd_text_file(path);
+    if(!text){
+        ui_toast(tr("Couldn't read AutoEQ file"));
+        return;
+    }
+    autoeq_preset_t preview;
+    if(autoeq_parse(text, 0, &preview) != 0){
+        free(text);
+        ui_toast(tr("Invalid AutoEQ file"));
+        return;
+    }
+    if(preview.shelf_count > 0){
+        g_pending_text = text;
+        snprintf(g_pending_name, sizeof g_pending_name, "%s", disp);
+        g_pending_slot = slot;
+        show_shelf_warning_dialog(&preview);
+        return;
+    }
+    finish_autoeq_import(text, disp, slot, 0);
+    free(text);
+}
+
+void eqcustom_open_import(void){
+    if(!fw_custom_peq_writable()){
+        ui_toast(tr("Not on this firmware"));
+        return;
+    }
+    import_close();
+
+    int slot = cfg_get_int("eq_preset", -1);
+    if(slot < SLOT_MIN || slot > SLOT_MAX) slot = cfg_get_int("eq_slot", SLOT_MIN);
+    if(slot < SLOT_MIN || slot > SLOT_MAX) slot = SLOT_MIN;
+    g_pending_slot = slot;
+
+    if(!sd_io_begin()){
+        ui_toast(tr("SD card unavailable"));
+        return;
+    }
+    eq_file_item_t *items = malloc(sizeof(eq_file_item_t) * AUTOEQ_MAX_LIST);
+    int n = 0;
+    DIR *d = items ? opendir(AUTOEQ_SD_DIR) : NULL;
+    if(d){
+        struct dirent *de;
+        while((de = readdir(d)) && n < AUTOEQ_MAX_LIST){
+            const char *nm = de->d_name;
+            if(nm[0] == '.') continue;
+            size_t nl = strlen(nm);
+            if(nl <= 4 || strcasecmp(nm + nl - 4, ".txt") != 0) continue;
+            int is_reg = (de->d_type == DT_REG);
+            if(de->d_type == DT_UNKNOWN){
+                char fp[320]; struct stat st;
+                if(snprintf(fp, sizeof fp, "%s/%s", AUTOEQ_SD_DIR, nm) < (int)sizeof fp &&
+                   lstat(fp, &st) == 0 && S_ISREG(st.st_mode)) is_reg = 1;
+            }
+            if(!is_reg) continue;
+            snprintf(items[n].name, sizeof items[n].name, "%s", nm);
+            n++;
+        }
+        closedir(d);
+    }
+    sd_io_end();
+
+    if(n <= 0){
+        free(items);
+        ui_toast(tr("Put AutoEQ .txt files in /EQ on SD"));
+        return;
+    }
+    if(n > 1) qsort(items, (size_t)n, sizeof(items[0]), eq_file_cmp);
+
+    ui_dialog_cfg_t cfg = { .width = 296, .margin = 6, .scrim = 1, .actions = 1, .fit_width = 1 };
+    ui_dialog_t d_ui = ui_dialog_create(lv_layer_top(), &cfg);
+    g_import_scrim = d_ui.scrim;
+    lv_obj_add_event_cb(d_ui.scrim, import_dlg_deleted, LV_EVENT_DELETE, NULL);
+    ui_on(d_ui.scrim, import_cancel_cb, LV_EVENT_CLICKED, NULL, "eqcustom.imp_scrim", UI_CORE);
+
+    char hdr[48];
+    snprintf(hdr, sizeof hdr, "Import AutoEQ (USER%d)", slot - 10);
+    lv_obj_t *ttl = ui_dialog_label(&d_ui, hdr);
+    lv_obj_set_style_text_font(ttl, TF(UI_16), 0);
+    lv_obj_set_style_text_color(ttl, TC(TEXT_PRIMARY), 0);
+
+    for(int i = 0; i < n; i++){
+        char *copy = strdup(items[i].name);
+        if(!copy) continue;
+        char disp[AUTOEQ_NAME_MAX];
+        autoeq_display_name_from_filename(items[i].name, disp, sizeof disp);
+
+        lv_obj_t *row = lv_button_create(d_ui.content);
+        lv_obj_remove_style_all(row);
+        lv_obj_set_width(row, lv_pct(100));
+        lv_obj_set_height(row, 40);
+        lv_obj_set_style_radius(row, 10, 0);
+        lv_obj_set_style_bg_color(row, TC(SURFACE_RAISED), 0);
+        lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(row, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+        lv_obj_set_style_pad_hor(row, 12, 0);
+        lv_obj_add_event_cb(row, import_row_deleted, LV_EVENT_DELETE, copy);
+        ui_on(row, import_file_pick_cb, LV_EVENT_CLICKED, copy, "eqcustom.imp_pick", UI_CORE);
+
+        lv_obj_t *lbl = lv_label_create(row);
+        lv_label_set_text(lbl, disp[0] ? disp : items[i].name);
+        lv_label_set_long_mode(lbl, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(lbl, lv_pct(100));
+        lv_obj_set_style_text_font(lbl, TF(UI_14), 0);
+        lv_obj_set_style_text_color(lbl, TC(TEXT_PRIMARY), 0);
+        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 0, 0);
+    }
+    free(items);
+
+    ui_dialog_button(&d_ui, tr("Cancel"), THEME_CLR_TEXT_SECONDARY, import_cancel_cb, "eqcustom.imp_cancel");
+    ui_dialog_finalize(&d_ui);
+}
+
+static void import_btn_cb(lv_event_t *e){
+    if(lv_event_get_code(e) == LV_EVENT_CLICKED){
+        g_pending_slot = g_slot;
+        eqcustom_open_import();
+    }
+}
+
 /* small "< USERn >" slot selector; two 44px-touch arrows around a centred label. */
 static void make_slot_selector(lv_obj_t *root){
     lv_obj_t *sel = lv_obj_create(root);
     lv_obj_remove_style_all(sel);
-    lv_obj_set_pos(sel, 100, 48 + g_eq_drop); lv_obj_set_size(sel, 160, 32);   /* its arrows clear the back chevron's column */
+    lv_obj_set_pos(sel, 80, 46 + g_eq_drop); lv_obj_set_size(sel, 200, 34);   /* its arrows clear the back chevron's column */
     lv_obj_clear_flag(sel, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *lb = lv_button_create(sel); lv_obj_remove_style_all(lb);
-    lv_obj_set_size(lb, 40, 30); lv_obj_align(lb, LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_set_size(lb, 40, 32); lv_obj_align(lb, LV_ALIGN_LEFT_MID, 0, 0);
     lv_obj_set_ext_click_area(lb, 8);
     lv_obj_t *li = lv_label_create(lb); lv_label_set_text(li, LV_SYMBOL_LEFT);
     lv_obj_set_style_text_color(li, TC(TEXT_PRIMARY), 0); lv_obj_center(li);
     ui_on(lb, slot_dir_cb, LV_EVENT_CLICKED, (void*)(intptr_t)-1, "eqcustom.slot_dir", UI_CORE);
 
     g_slotlbl = lv_label_create(sel);
-    lv_obj_set_width(g_slotlbl, 80); lv_obj_align(g_slotlbl, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_width(g_slotlbl, 112); lv_obj_align(g_slotlbl, LV_ALIGN_CENTER, 0, 0);
     lv_obj_set_style_text_align(g_slotlbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(g_slotlbl, TF(UI_16), 0);
     lv_obj_set_style_text_color(g_slotlbl, TC(ACCENT_PRIMARY), 0);
-    { char b[16]; snprintf(b,sizeof b,"USER%d", g_slot-10); lv_label_set_text(g_slotlbl, b); }
+
+    g_slotname = lv_label_create(sel);
+    lv_obj_set_width(g_slotname, 116); lv_obj_align(g_slotname, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_label_set_long_mode(g_slotname, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(g_slotname, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(g_slotname, TF(UI_12), 0);
+    lv_obj_set_style_text_color(g_slotname, TC(TEXT_SECONDARY), 0);
+
+    slot_label_sync();
 
     lv_obj_t *rb = lv_button_create(sel); lv_obj_remove_style_all(rb);
-    lv_obj_set_size(rb, 40, 30); lv_obj_align(rb, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_set_size(rb, 40, 32); lv_obj_align(rb, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_set_ext_click_area(rb, 8);
     lv_obj_t *ri = lv_label_create(rb); lv_label_set_text(ri, LV_SYMBOL_RIGHT);
     lv_obj_set_style_text_color(ri, TC(TEXT_PRIMARY), 0); lv_obj_center(ri);
@@ -473,7 +824,7 @@ void eqcustom_refresh(void){
     if(!load_slot(init)) return;
     g_slot = init;
     cfg_set_int("eq_slot", g_slot);
-    char b[16]; snprintf(b, sizeof b, "USER%d", g_slot-10); lv_label_set_text(g_slotlbl, b);
+    slot_label_sync();
 }
 
 void eqcustom_create(lv_obj_t *root){
@@ -530,7 +881,8 @@ void eqcustom_create(lv_obj_t *root){
 
     lv_obj_t *flat = lv_button_create(root);
     lv_obj_remove_style_all(flat);
-    lv_obj_set_size(flat, 120, 34); lv_obj_align(flat, LV_ALIGN_TOP_MID, 0, 296);
+    lv_obj_set_size(flat, fw_custom_peq_writable() ? 92 : 196, 34);
+    lv_obj_align(flat, LV_ALIGN_TOP_MID, fw_custom_peq_writable() ? -50 : 0, 296);
     lv_obj_set_ext_click_area(flat, 6);   /* 34px pill -> ~46px touch target */
     lv_obj_set_style_radius(flat, 17, 0);
     lv_obj_set_style_bg_color(flat, TC(SURFACE), 0);
@@ -540,11 +892,24 @@ void eqcustom_create(lv_obj_t *root){
     lv_obj_t *fll=lv_label_create(flat); lv_label_set_text(fll, "Flat");
     lv_obj_set_style_text_font(fll, TF(UI_14), 0);
     lv_obj_set_style_text_color(fll, TC(TEXT_PRIMARY), 0); lv_obj_center(fll);
-    if(!fw_custom_peq_writable()){
+    if(fw_custom_peq_writable()){
+        lv_obj_t *imp = lv_button_create(root);
+        lv_obj_remove_style_all(imp);
+        lv_obj_set_size(imp, 92, 34);
+        lv_obj_align(imp, LV_ALIGN_TOP_MID, 50, 296);
+        lv_obj_set_ext_click_area(imp, 6);
+        lv_obj_set_style_radius(imp, 17, 0);
+        lv_obj_set_style_bg_color(imp, TC(SURFACE), 0);
+        lv_obj_set_style_bg_opa(imp, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(imp, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+        ui_on(imp, import_btn_cb, LV_EVENT_CLICKED, NULL, "eqcustom.import", UI_CORE);
+        lv_obj_t *il = lv_label_create(imp); lv_label_set_text(il, tr("Import"));
+        lv_obj_set_style_text_font(il, TF(UI_14), 0);
+        lv_obj_set_style_text_color(il, TC(ACCENT_PRIMARY), 0); lv_obj_center(il);
+    } else {
         /* View-only firmware: sliders and Flat are disabled (the slot arrows still browse curves), and the
          * Flat pill says why instead of offering a change the player would reject or repair. */
         for(int i=0;i<=NBAND;i++) view_only_slider(i < NBAND ? g_band[i] : g_master);
-        lv_obj_set_width(flat, 196);   /* inside the round glass at this height (y 296..330), square corners too */
         lv_label_set_text(fll, "Not on this firmware");
         lv_obj_set_style_text_color(fll, TC(TEXT_MUTED), 0);
     }
