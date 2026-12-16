@@ -95,7 +95,7 @@ static int wifi_scan_requested;
 static uint32_t wifi_scan_retry_due;
 static int wifi_has_request,wifi_started,wifi_seed=-1,wifi_pipe[2]={-1,-1};
 static unsigned wifi_hints,wifi_worker_epoch=1,wifi_worker_player,wifi_capture_handle;
-static atomic_int wifi_desired=1,wifi_page,wifi_lit,wifi_reload_freeze;
+static atomic_int wifi_desired=1,wifi_page,wifi_lit,wifi_bt_audio,wifi_reload_freeze;
 static unsigned wifi_reload_requested,wifi_reload_player;
 static pid_t g_wifi_launch;
 static int g_wifi_launch_grouped;
@@ -136,6 +136,7 @@ static uint32_t g_wifi_last_start = 0;   /* last wifi_up.sh launch (shared: togg
 static int      g_sanitize_pending = 1;  /* sanitize saved nets once the supplicant is up */
 static int      g_wifi_theme_reload;
 static int      g_wifi_pm_mode = -1;     /* last applied Broadcom wl PM mode (-1 unknown) */
+static int      g_wifi_mpc_applied = 0;  /* wl mpc 1 applied for this radio-up epoch */
 static atomic_uint g_intent_epoch = 1;   /* bumped by every explicit user Wi-Fi choice */
 static char g_pending_ssid[64];          /* SSID awaiting a password or hidden-net key */
 static char g_cur_ssid[64];              /* currently-connected SSID */
@@ -150,6 +151,7 @@ static void wifi_feedback(const char *text);
 static void wifi_info_refresh(void);
 static void wifi_info_open_ssid(const char *ssid, int saved, int connected, int secured, int in_range);
 extern int ui_screen_backlight_on(void);
+extern const char *ui_route_mac(void);
 
 /* Spinning icons: g_scan_icon lives in g_list (must stop before lv_obj_clean),
  * g_rescan_icon lives inside the header/control-row refresh button. */
@@ -1724,9 +1726,15 @@ static int wifi_list_ready(void){
     return wifi_current() && wifi_want() && !g_reco_hold && wifi_rfkill_blocked()!=1 && wpa_ready();
 }
 static void wifi_pm_sync(int radio_up){
+    if(!radio_up){ g_wifi_pm_mode = -1; g_wifi_mpc_applied = 0; return; }
+    if(!g_wifi_mpc_applied){
+        system("wl mpc 1 >/dev/null 2>&1");
+        g_wifi_mpc_applied = 1;
+    }
     uint32_t ready_age = (g_lease_sm.phase == WIFI_LEASE_READY) ? wifi_elapsed(g_lease.ready_at) : 0;
-    int want_pm = wifi_pm_desired(radio_up, atomic_load(&wifi_lit), g_scanning,
-                                  g_conn_active, g_lease_sm.phase == WIFI_LEASE_READY, ready_age);
+    int want_pm = wifi_pm_desired_bt(radio_up, atomic_load(&wifi_lit), g_scanning,
+                                     g_conn_active, g_lease_sm.phase == WIFI_LEASE_READY,
+                                     ready_age, atomic_load(&wifi_bt_audio));
     if(want_pm < 0){ g_wifi_pm_mode = -1; return; }
     if(want_pm != g_wifi_pm_mode){
         char cmd[64];
@@ -2123,7 +2131,9 @@ static int wifi_worker_step(struct wifi_worker_state *state){
         if(g_scanning) wait = ui_deadline_min(wait, now, g_scan_due);
         if(wifi_scan_requested && atomic_load(&wifi_page) == SCR_WIFI)
             wait = ui_deadline_min(wait, now, wifi_scan_retry_due);
-        if(g_lease_sm.phase == WIFI_LEASE_READY && !atomic_load(&wifi_lit) && g_wifi_pm_mode != 2)
+        if(g_lease_sm.phase == WIFI_LEASE_READY &&
+           (!atomic_load(&wifi_lit) || atomic_load(&wifi_bt_audio)) &&
+           g_wifi_pm_mode != 2)
             wait = ui_deadline_min(wait, now, g_lease.ready_at + 5000u);
     }
     if(!g_reco_hold && wifi_want() && g_lease_sm.phase != WIFI_LEASE_READY)
@@ -2268,10 +2278,12 @@ void wifi_supervise(void){
     static unsigned player;
     unsigned generation = ipc_generation();
     int page = screen_current(), lit = ui_screen_backlight_on();
+    int bt_audio = (ui_route_mac()[0] != 0) || (ui_get_source_mode() == 2);
     uint32_t activity = lv_tick_get() - lv_display_get_inactive_time(NULL);
     int changed = generation != player; player = generation;
     changed |= atomic_exchange(&wifi_page, page) != page;
     changed |= atomic_exchange(&wifi_lit, lit) != lit;
+    changed |= atomic_exchange(&wifi_bt_audio, bt_audio) != bt_audio;
     changed |= atomic_exchange(&wifi_activity, activity) != activity;
     if(changed)
         wifi_hint(WIFI_INPUT | (page == SCR_WIFI_INFO ? WIFI_DETAILS : 0));

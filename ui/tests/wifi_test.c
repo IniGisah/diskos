@@ -144,6 +144,12 @@ static void test_pm_policy_and_formatting(void){
     assert(wifi_pm_desired(1, 0, 0, 0, 0, 10000) == 0);
     assert(wifi_pm_desired(1, 0, 0, 0, 1, 4999) == 0);
     assert(wifi_pm_desired(1, 0, 0, 0, 1, 5000) == 2);
+    /* BT coexistence: keep PM 2 during BT audio even when screen is lit, except during scan/connect/settle */
+    assert(wifi_pm_desired_bt(1, 1, 0, 0, 1, 5000, 1) == 2);
+    assert(wifi_pm_desired_bt(1, 1, 1, 0, 1, 5000, 1) == 0);
+    assert(wifi_pm_desired_bt(1, 1, 0, 1, 1, 5000, 1) == 0);
+    assert(wifi_pm_desired_bt(1, 1, 0, 0, 1, 4999, 1) == 0);
+    assert(wifi_pm_desired_bt(1, 1, 0, 0, 1, 5000, 0) == 0);
 
     assert(wifi_freq_to_channel(2412) == 1);
     assert(wifi_freq_to_channel(2437) == 6);

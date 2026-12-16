@@ -160,15 +160,28 @@ static inline unsigned wifi_lease_sm_step(wifi_lease_sm_t *sm, const wifi_lease_
 }
 
 /* Broadcom AP6212 / BCM43438 power-save policy:
- * Keep CAM (PM 0) whenever screen is lit, scanning, connecting, or DHCP is not
- * yet settled for >= 5000ms. Only enter DTIM sleep (PM 2) when dark and idle. */
+ * Keep CAM (PM 0) whenever scanning, connecting, or DHCP is not yet settled for >= 5000ms.
+ * During active Bluetooth audio on the shared AP6212 radio, keep PM 2 even while the screen
+ * is lit to avoid periodic 1s audio dropouts. Otherwise enter PM 2 when dark and idle. */
+static inline int wifi_pm_desired_bt(int radio_up, int screen_lit, int scanning,
+                                     int conn_active, int lease_ready,
+                                     uint32_t ready_age_ms, int bt_audio_active)
+{
+    if (!radio_up) return -1;
+    if (scanning || conn_active || !lease_ready || ready_age_ms < 5000u)
+        return 0;
+    if (bt_audio_active)
+        return 2;
+    if (screen_lit)
+        return 0;
+    return 2;
+}
+
 static inline int wifi_pm_desired(int radio_up, int screen_lit, int scanning,
                                   int conn_active, int lease_ready, uint32_t ready_age_ms)
 {
-    if (!radio_up) return -1;
-    if (screen_lit || scanning || conn_active || !lease_ready || ready_age_ms < 5000u)
-        return 0;
-    return 2;
+    return wifi_pm_desired_bt(radio_up, screen_lit, scanning, conn_active,
+                              lease_ready, ready_age_ms, 0);
 }
 
 static inline int wifi_freq_to_channel(int freq_mhz)
