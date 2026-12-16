@@ -28,6 +28,7 @@ tests/playstate_test
 tests/wifi_test
 tests/bt_test
 tests/avrcp_test
+tests/charger_test
 
 # UI and FreeType build products
 mq_ui

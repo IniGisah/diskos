@@ -391,6 +391,7 @@ is not distributed here.
 ### License and source notes
 - Full license texts shipped in [`licenses/`](licenses/) (GPL-2.0, LGPL-2.1, BSD, PSF, LVGL-MIT,
   dropbear, Font Awesome OFL/CC-BY) - see [`licenses/README.md`](licenses/README.md).
+- **olegantonyan/discfw** (https://github.com/olegantonyan/discfw, **GPL-3.0-or-later**): SGM41513/CW2217 I2C register documentation, hardware coexistence notes, and AutoEQ text-file parsing conventions adapted in `ui/charger_i2c.c` and `ui/autoeq.c`.
 - diskOS is free software under the **GNU GPL v3.0 or later** (`LICENSE`): the installer, the tools
   and the UI in `ui/` (`ui/COPYING`, `licenses/GPL-3.0.txt`). Third-party components keep their own
   licences, as listed in this file. The UI ships with its embedded

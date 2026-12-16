@@ -202,6 +202,13 @@ int sys_about_collect(const sys_paths_t *pp, const char *diskos_id, sys_about_ro
         snprintf(tb_fmt, sizeof tb_fmt, "%s%u.%u\xC2\xB0""C", t < 0 ? "-" : "", at / 10, at % 10);
         add_row(rows, &n, max, "Battery Temp", "%s", tb_fmt);
     }
+#ifndef SYSTEM_CORE_ONLY
+    {
+        #include "charger_i2c.h"
+        int ma = charger_last_ma();
+        if(ma != CHARGER_MA_UNAVAILABLE) add_row(rows, &n, max, "Battery Current", "%+d mA", ma);
+    }
+#endif
     return n;
 }
 
@@ -330,7 +337,8 @@ static const char *const RESET_KEYS[] = {
     "anim", "time_24h", "accent_mode", "accent_color", "np_style", "theme_preset", "theme_variant",
     "outdoor", "boot_default", "weather_on", "weather_loc", "artcache", "sleep_idx", "sleep_action", "idle_off_idx",
     "qs_transport", "track_numbers", "song_art", "album_view", "online_art", "online_lyrics", "ota_auto",
-    "custom_ov_mask", "custom_ov_font", "custom_ov_pos", NULL
+    "custom_ov_mask", "custom_ov_font", "custom_ov_pos",
+    "charge_limit_pct", "charge_current", "charge_temp_max", NULL
 };
 int sys_reset_match(const char *key){
     if(!key) return 0;

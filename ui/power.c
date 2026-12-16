@@ -287,6 +287,7 @@ pw_phase_t power_shutdown_tick(void){
 #include "scanner.h"
 #include "shutdown_anim.h"
 #include "system.h"
+#include "charger_i2c.h"
 #include "ui_dialog.h"
 #include "theme_kit.h"
 #include "i18n.h"
@@ -351,6 +352,17 @@ void power_startup_mirror(void){
     idle_takeover();
     int c = power_read_sysconfig(POWER_SYSCONFIG, "CHARGE_PROTECT");
     if(c >= 0){ c = c ? 1 : 0; if(c != cfg_get_int("charge_protect", 0)) cfg_set_int("charge_protect", c); }
+    if(cfg_get_int("charge_limit_pct", -1) < 0){
+        if(cfg_get_int("charge_protect", 0) == 1){
+            cfg_set_int("charge_limit_pct", 4);   /* 80% index */
+            power_apply_charge(0);                /* SGM41513 I2C limit owns charging now */
+        } else {
+            cfg_set_int("charge_limit_pct", 0);
+        }
+    } else if(cfg_get_int("charge_limit_pct", 0) > 0){
+        power_apply_charge(0);
+    }
+    charger_reload_cfg();
 }
 
 static pid_t g_sync_pid;
@@ -651,8 +663,9 @@ void power_tick(uint32_t last_input_ms, int playing){
     last = now; have_last = 1;
     if(power_supported()) idle_takeover();
     check_low_battery();
-    int t;
-    if(read_temp_tenths(&t) != 0) return;
+    int t = 0, have_t = (read_temp_tenths(&t) == 0);
+    charger_tick(read_capacity(), have_t ? t : 0);
+    if(!have_t) return;
     int s = power_temp_state(t);
     if(s != temp_state){ temp_state = s; const char *m = power_temp_msg(s); if(m) ui_toast(m); }
 }

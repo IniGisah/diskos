@@ -10,6 +10,7 @@
 #include "screens.h"
 #include "theme.h"
 #include "theme_kit.h"
+#include "charger_i2c.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -298,9 +299,24 @@ static void draw(void){
     char b[64], d1[24], d2[24];
     if(first < 0){
         if(g_day == 0 && g_batt >= 0){
+            int ma = charger_last_ma();
+            int held = charger_held_reason();
             snprintf(b, sizeof b, "%d%%", g_batt);
             lv_label_set_text(g_pct, b);
-            lv_label_set_text(g_sub, "Recording started");
+            if(held == CHARGER_HELD_LIMIT){
+                if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Limit %d%% (%+d mA)", charger_limit_pct(), ma);
+                else snprintf(b, sizeof b, "Limit %d%%", charger_limit_pct());
+            } else if(held == CHARGER_HELD_TEMP){
+                snprintf(b, sizeof b, "Charging paused (warm)");
+            } else if(g_chg){
+                if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Charging (%+d mA)", ma);
+                else snprintf(b, sizeof b, "Charging");
+            } else if(ma != CHARGER_MA_UNAVAILABLE){
+                snprintf(b, sizeof b, "%+d mA", ma);
+            } else {
+                snprintf(b, sizeof b, "Recording started");
+            }
+            lv_label_set_text(g_sub, b);
         } else {
             lv_label_set_text(g_pct, "-");
             lv_label_set_text(g_sub, "No data for this day");
@@ -309,17 +325,36 @@ static void draw(void){
     } else {
         const usmp_t *s_last = at(last), *s_first = at(first);
         if(g_day == 0){
+            int ma = charger_last_ma();
+            int held = charger_held_reason();
             snprintf(b, sizeof b, "%d%%", g_batt >= 0 ? g_batt : s_last->pct); lv_label_set_text(g_pct, b);
-            if(g_chg) lv_label_set_text(g_sub, "Charging");
-            else {                                             /* drain over last 3 h of battery-only samples */
+            if(held == CHARGER_HELD_LIMIT){
+                if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Limit %d%% (%+d mA)", charger_limit_pct(), ma);
+                else snprintf(b, sizeof b, "Limit %d%%", charger_limit_pct());
+                lv_label_set_text(g_sub, b);
+            } else if(held == CHARGER_HELD_TEMP){
+                lv_label_set_text(g_sub, "Charging paused (warm)");
+            } else if(g_chg){
+                if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Charging (%+d mA)", ma);
+                else snprintf(b, sizeof b, "Charging");
+                lv_label_set_text(g_sub, b);
+            } else {                                             /* drain over last 3 h of battery-only samples */
                 int j = last; uint32_t lim = s_last->t > 3 * 3600 ? s_last->t - 3 * 3600 : 0;
                 while(j > first && !(at(j - 1)->fl & FL_CHG) && at(j - 1)->t >= lim) j--;
                 float mins = (s_last->t - at(j)->t) / 60.0f, drop = (float)at(j)->pct - s_last->pct;
                 if(mins >= 30 && drop >= 1){
                     float left_h = s_last->pct / (drop / mins) / 60.0f;
-                    if(left_h >= 48) snprintf(b, sizeof b, "about %d days left at this pace", (int)(left_h / 24 + 0.5f));
-                    else snprintf(b, sizeof b, "about %d h left at this pace", (int)(left_h + 0.5f));
-                } else snprintf(b, sizeof b, mins >= 30 ? "Barely draining" : "Estimating...");
+                    if(ma != CHARGER_MA_UNAVAILABLE){
+                        if(left_h >= 48) snprintf(b, sizeof b, "%+d mA · ~%d d left", ma, (int)(left_h / 24 + 0.5f));
+                        else snprintf(b, sizeof b, "%+d mA · ~%d h left", ma, (int)(left_h + 0.5f));
+                    } else {
+                        if(left_h >= 48) snprintf(b, sizeof b, "about %d days left at this pace", (int)(left_h / 24 + 0.5f));
+                        else snprintf(b, sizeof b, "about %d h left at this pace", (int)(left_h + 0.5f));
+                    }
+                } else {
+                    if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "%+d mA", ma);
+                    else snprintf(b, sizeof b, mins >= 30 ? "Barely draining" : "Estimating...");
+                }
                 lv_label_set_text(g_sub, b);
             }
         } else {
@@ -463,7 +498,7 @@ void usage_create(lv_obj_t *root){
     g_prev = chev(root, LV_SYMBOL_LEFT, prev_cb);
     g_next = chev(root, LV_SYMBOL_RIGHT, next_cb);
 
-    if(!g_tmr) g_tmr = lv_timer_create(us_tick_cb, 60000, NULL);
+    if(!g_tmr) g_tmr = lv_timer_create(us_tick_cb, 5000, NULL);
 }
 
 void usage_refresh(void){

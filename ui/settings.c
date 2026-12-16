@@ -25,6 +25,7 @@
 #include "art.h"
 #include "scanner.h"
 #include "power.h"
+#include "charger_i2c.h"
 #include "webui.h"
 #include "system.h"
 #include "ota.h"
@@ -275,12 +276,22 @@ static void key_act_apply(int key, const char *cfg_key, int v){
 static void apply_key_single(int v){ key_act_apply(CTL_KEY_SINGLE, "key_single", v); }
 static void apply_key_double(int v){ key_act_apply(CTL_KEY_DOUBLE, "key_double", v); }
 static void apply_key_long(int v){   key_act_apply(CTL_KEY_LONG, "key_long", v); }
-static void apply_charge_protect(int v){
-    if(power_apply_charge(v) != 0){
-        cfg_set_int("charge_protect", g_set_prev);
-        ui_toast("Couldn't change it - try again");
-        lv_async_call(detail_refresh_async, NULL);
+static void apply_charge_limit(int v){
+    if(v > 0 && power_supported()) power_apply_charge(0);
+    charger_reload_cfg();
+}
+static void apply_charge_cfg(int v){
+    (void)v;
+    charger_reload_cfg();
+}
+static void apply_charge_full_once(int v){
+    (void)v;
+    if(charger_limit_pct() >= 100){
+        ui_toast("No charge limit active");
+        return;
     }
+    charger_set_full_once(1);
+    ui_toast("Charging to 100% until unplugged");
 }
 /* Track Numbers: album song lists show each song's track number (stock "TRACK_DISPLAY", drawn by diskOS) */
 static void apply_track_numbers(int v){ ui_set_track_display(v); library_refresh(); }
@@ -742,6 +753,9 @@ static const char *const OPT_MEMORY[] = { "Off", "Position", "Song" };
 static const char *const OPT_ARTISTCLASS[] = { "By Artist", "By Album Artist" };
 static const char *const OPT_ROTATION[] = { "Normal", "Turn 90", "Turn 180", "Turn 270" };   /* stock values 0..3 */
 static const char *const OPT_VOLKEY[] = { "Switch Track", "Adjust Volume" };
+static const char *const OPT_CHGLIMIT[] = { "Off (100%)", "95%", "90%", "85%", "80%", "75%", "70%", "60%", "50%" };
+static const char *const OPT_CHGCUR[]   = { "Normal (1.3A)", "Reduced (0.6A)" };
+static const char *const OPT_CHGTEMP[]  = { "Off", "38\xC2\xB0""C", "40\xC2\xB0""C", "42\xC2\xB0""C", "45\xC2\xB0""C" };
 
 
 static void apply_webui(int v){ (void)v; webui_open(); }
@@ -862,7 +876,11 @@ static const setting_t TABLE[] = {
     { "Controls", NULL, "Vol Keys: Long Press", ST_CHOICE, "key_long", 0,0,0, OPT_VOLKEY, 2, NULL, apply_key_long, CTL_ACT_VOLUME },
     { "Controls", NULL, "Back-swipe",  ST_SLIDER, "swipe_thresh", 30,120,5, NULL,0, NULL, apply_swipe, 60 },
     /* ---- Battery & Power ---- */
-    { "Battery & Power", NULL, "Charging Limit", ST_TOGGLE, "charge_protect", 0,1,1, NULL, 0, NULL, apply_charge_protect, 0 },
+    { "Battery & Power", NULL, "Charge Limit", ST_CHOICE, "charge_limit_pct", 0,0,0, OPT_CHGLIMIT, CHARGER_LIMIT_N, NULL, apply_charge_limit, 0,
+      "Stop charging at target %" },
+    { "Battery & Power", NULL, "Charge to 100% Once", ST_ACTION, NULL, 0,0,0, NULL, 0, "Once", apply_charge_full_once, 0 },
+    { "Battery & Power", NULL, "Charge Current", ST_CHOICE, "charge_current", 0,0,0, OPT_CHGCUR, CHARGER_CUR_N, NULL, apply_charge_cfg, 0 },
+    { "Battery & Power", NULL, "Charge Temp Limit", ST_CHOICE, "charge_temp_max", 0,0,0, OPT_CHGTEMP, CHARGER_TEMP_N, NULL, apply_charge_cfg, 0 },
     { "Battery & Power", NULL, "Idle Power-off", ST_CHOICE, "idle_off_idx", 0,0,0, OPT_IDLE_OFF, POWER_IDLE_N, NULL, NULL, 0 },
     { "Battery & Power", NULL, "Battery Usage History", ST_ACTION, NULL, 0,0,0, NULL, 0, LV_SYMBOL_RIGHT, apply_usage_history, 0 },
     /* ---- Device ---- */
@@ -960,7 +978,7 @@ static int setting_unavailable(const setting_t *s){
                        || (!strcmp(s->cfg_key, "bt_codec") && ui_get_source_mode() != 2 && fw_os_ver() != 257)
                        || (!strcmp(s->cfg_key, "ota_allow") && !ota_supported(&OTA_DEV))
                        || (!strcmp(s->cfg_key, "ota_auto") && !ota_supported(&OTA_DEV))
-                       || ((!strcmp(s->cfg_key, "idle_off_idx") || !strcmp(s->cfg_key, "charge_protect")
+                       || ((!strcmp(s->cfg_key, "idle_off_idx")
                             || !strcmp(s->cfg_key, "sleep_action")) && !power_supported())
                        || ((!strcmp(s->cfg_key, CTL_CFG_ROT) || !strcmp(s->cfg_key, "key_single")
                             || !strcmp(s->cfg_key, "key_double") || !strcmp(s->cfg_key, "key_long")) && !ctl_supported()));
@@ -1830,6 +1848,13 @@ static void setlist_battery_summary(lv_obj_t *list){
         snprintf(t, sizeof t, "%s %s (%s)\n%s", tr("Battery"), parts[0], parts[1], parts[2]);
     } else {
         snprintf(t, sizeof t, "%s %s", tr("Battery"), b);
+    }
+    {
+        int ma = charger_last_ma();
+        if(ma != CHARGER_MA_UNAVAILABLE){
+            size_t len = strlen(t);
+            snprintf(t + len, sizeof t - len, ", %+d mA", ma);
+        }
     }
     lv_obj_t *l = lv_label_create(list);
     lv_obj_clear_flag(l, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);

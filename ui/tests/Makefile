@@ -27,8 +27,11 @@ DBUS_LIBS   := $(shell pkg-config --libs dbus-1)
 avrcp_test: avrcp_test.c ../bt_avrcp.c ../bt_avrcp.h ../bt_avrcp_proto.h ../../src/avrcp/diskos_avrcpd.c
 	$(CC) $(CFLAGS) -DDISKOS_HOST_TEST -Ihost_stubs -I.. $(DBUS_CFLAGS) ../bt_avrcp.c avrcp_test.c $(DBUS_LIBS) -o $@
 
+charger_test: charger_test.c ../charger_i2c.c ../charger_i2c.h
+	$(CC) $(CFLAGS) -DCHARGER_CORE_ONLY -I.. ../charger_i2c.c charger_test.c -o $@
+
 .PHONY: run clean
-run: config_test playstate_test wifi_test bt_test avrcp_test
+run: config_test playstate_test wifi_test bt_test avrcp_test charger_test
 	./config_test
 	@echo "--- playstate ---"
 	./playstate_test
@@ -38,6 +41,8 @@ run: config_test playstate_test wifi_test bt_test avrcp_test
 	./bt_test
 	@echo "--- avrcp ---"
 	./avrcp_test
+	@echo "--- charger ---"
+	./charger_test
 
 clean:
-	rm -f config_test playstate_test wifi_test bt_test avrcp_test
+	rm -f config_test playstate_test wifi_test bt_test avrcp_test charger_test
