@@ -6,7 +6,7 @@ Entries follow the Keep a Changelog format, with Added, Changed, and Fixed categ
 
 ## [1.8.0] - 2026-12-16
 
-Feature release adding hardware SGM41513/CW2217 battery charge control and live mA telemetry, AutoEQ `.txt` import with per-device Bluetooth and per-jack wired EQ profiles, 3.5mm/4.4mm jack detection, manual internet NTP clock sync, idle power optimizations for Wi-Fi/BT/exFAT scanning, and updated hardware/RE documentation.
+Feature release adding hardware SGM41513/CW2217 battery charge control and live mA telemetry, AutoEQ `.txt` import with per-device Bluetooth and per-jack wired EQ profiles, 3.5mm/4.4mm jack detection, manual internet NTP clock sync, idle power optimizations for Wi-Fi/BT/exFAT scanning, and updated hardware/RE documentation. Incorporates hardware register research, AutoEQ parsing conventions, and wireless/filesystem optimization ideas from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later), verified against live V2.57 hardware.
 
 ### Added
 
@@ -27,6 +27,7 @@ Feature release adding hardware SGM41513/CW2217 battery charge control and live 
 
 - **Battery Usage History When Clock Unset** (`ui/usage.c`, `ui/usage_logic.h`, `ui/main.c`): Shows saved history days with a `"Clock unset"` indicator instead of an empty dial when system time is `< 1600000000`, records the first sample immediately once the clock is set, recognizes CW2217 CV-phase charging current, and guards `hwclock -w` from overwriting the RTC with an unset 2020 clock.
 - **Bluetooth TX Discoverable Leak After `06c1`** (`ui/bt.c`, `ui/main.c`): Re-enforces `Discoverable=false` and `hciconfig hci0 pscan` after stock `mq_player` `06c1` initialization in TX mode.
+- **Linux CI Static SquashFS Build** (`build/build-squashfs-static.sh`, `tests/test_squashfs_build.py`): Prefers bundled `corresponding-source/linux-squashfs-musl/` tarballs and uses GitHub's `madler/zlib` release mirror as fallback when `zlib.net` returns HTML.
 
 ## [1.7.1] - 2026-11-27
 

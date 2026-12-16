@@ -15,7 +15,7 @@
 
 ---
 
-Welcome to the diskOS documentation directory for **v1.6-custom** (maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), rebased on upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.2.2). This index categorizes the guides, technical architecture documents, reverse-engineering catalogues, and reference manuals across the project.
+Welcome to the diskOS documentation directory for **v1.8.0** (maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), rebased on upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.2.3). This index categorizes the guides, technical architecture documents, reverse-engineering catalogues, and reference manuals across the project.
 
 ## Document Directory
 
@@ -39,7 +39,7 @@ Welcome to the diskOS documentation directory for **v1.6-custom** (maintained at
 
 | Guide | Description | Target Audience |
 |---|---|---|
-| [**Hardware Capability Map**](HARDWARE.md) | Live-probed hardware specification: Ingenic X2000 SoC, 4× CS43131 DAC ioctls, AP6212 Wi-Fi/BT, MTD partition layout, and memory limits. | Developers & Hackers |
+| [**Hardware Capability Map**](HARDWARE.md) | Live-probed hardware specification: Ingenic X2000 SoC, 2× CS43131 dual DAC ioctls, SGM41513/CW2217 power ICs, 3.5mm/4.4mm jack detection, AP6212 Wi-Fi/BT, MTD partition layout, and memory limits. | Developers & Hackers |
 | [**IPC Command Map**](COMMAND_MAP.md) | Inter-process communication protocol for the `/player` POSIX message queue, command tags, payload structures, and response states. | Developers |
 | [**Reverse Engineering Catalogue**](RE_CATALOGUE.md) | Deep catalogue of FiiO stock binaries (`mq_player`, `bluealsa`), proprietary shared libraries (`libaptx`, `libldacBT_enc`), and hardware driver ioctls. | Developers |
 
@@ -56,19 +56,21 @@ Welcome to the diskOS documentation directory for **v1.6-custom** (maintained at
 
 | Document | Description | Status |
 |---|---|---|
-| [**Release Notes v1.6-custom**](RELEASE_NOTES_1.6_CUSTOM.md) | Track artwork thumbnails across song lists, BT receiver device management, live codec picker dialog, USB DAC host mode unblocking, and circular display polish. | **Current** |
+| [**Release Notes v1.8.0**](RELEASE_NOTES_1.8.0.md) | SGM41513/CW2217 charge control & live mA, AutoEQ `.txt` importer, per-device/per-jack EQ, 3.5mm/4.4mm jack detection, manual NTP sync, and power/scan optimizations. | **Current** |
+| [**Release Notes v1.6-custom**](RELEASE_NOTES_1.6_CUSTOM.md) | Track artwork thumbnails across song lists, BT receiver device management, live codec picker dialog, USB DAC host mode unblocking, and circular display polish. | Historical |
 | [**Release Notes v1.5-custom**](RELEASE_NOTES_1.5_CUSTOM.md) | Custom fork rebase onto upstream v1.2.2, Web UI daemon, Mode Lockdown screens, full BT codec suite, sleep/wake stability, and safe shutdown. | Historical |
 | [**Release Notes v1.2.2**](RELEASE_NOTES_1.2.2.md) | Upstream v1.2.2 features: Beam to Cast/AirPlay, AirPlay Receiving, custom image screensavers, and network device renaming. | Upstream Baseline |
 | [**Release Notes v1.4-custom**](RELEASE_NOTES_1.4_CUSTOM.md) | Custom fork v1.4 additions: Touch-to-Wake, battery usage history, and playback queue safeguards. | Historical |
 | [**Release Notes v1.3-custom**](RELEASE_NOTES_1.3_CUSTOM.md) | Custom fork v1.3 additions: Hardware power button listener and startup splash screens. | Historical |
 | [**Release Notes v1.2.1**](RELEASE_NOTES_1.2.1.md) | Upstream v1.2.1 initial public release notes. | Historical |
-| [**Project Changelog**](../CHANGELOG.md) | Complete chronological release history and commit summaries. | Historical |
+| [**Project Changelog**](../CHANGELOG.md) | Complete chronological release history and commit summaries. | Ongoing |
 
 ### Project Policies & Attribution
 
 - [**Contributing Guidelines**](../CONTRIBUTING.md) — Patch discipline, safety invariants, and pull request requirements.
 - [**Security Policy**](../SECURITY.md) — Vulnerability reporting channel and coordinated disclosure guidelines.
-- [**License Overview**](../LICENSE) — Installer and scripts (MIT License).
+- [**License Overview**](../LICENSE) — diskOS installer, scripts, UI, and docs (GNU GPL v3.0 or later).
 - [**UI License**](../ui/COPYING) — `mq_ui` source code (GPL-3.0-or-later).
 - [**Third-Party Notices**](../NOTICE.md) — Attribution and licensing for bundled third-party open-source components.
 - [**SPL Source & Provenance**](../SPL_SOURCE.md) — U-Boot DRAM bring-up SPL source and GPL compliance.
+- **Upstream & Community Credits** — Built upon [b0hemia/diskos](https://github.com/b0hemia/diskos) (GPL-3.0-or-later), with SGM41513/CW2217 register documentation, AutoEQ import concepts, wireless coexistence, and exFAT scanning optimizations credited to [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later).

@@ -25,7 +25,7 @@
 
 ## Overview
 
-**diskOS** is a custom user interface and firmware patch engineered specifically for the **FiiO Snowsky Disc** (Ingenic X2000 MIPS SoC). This repository is a customized fork maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.2.3. It replaces the stock interface with a bespoke, themeable UI tailored to the player's 360×360 circular display, while retaining FiiO's low-level audio engine, hardware decoders, and quad-DAC routing for bit-perfect local playback.
+**diskOS** is a custom user interface and firmware patch engineered specifically for the **FiiO Snowsky Disc** (Ingenic X2000 MIPS SoC). This repository is a customized fork maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.2.3. It replaces the stock interface with a bespoke, themeable UI tailored to the player's 360×360 circular display, while retaining FiiO's low-level audio engine, hardware decoders, and dual-CS43131 balanced DAC routing for bit-perfect local playback.
 
 The installer builds the system image locally on your host computer using an official FiiO firmware archive. It preserves existing music files and user data on the MicroSD card, retains dual-boot access to the stock interface, and incorporates hardware-level recovery protections.
 
@@ -35,6 +35,13 @@ The installer builds the system image locally on your host computer using an off
 ## Differences from Upstream
 
 This fork builds upon upstream [b0hemia/diskos v1.2.3](https://github.com/b0hemia/diskos), preserving all upstream capabilities (low-battery safe turn-off countdown, sort tags, WAV tags, Gurmukhi/Devanagari/Urdu/Hebrew text shaping, 4 GiB shared cover cache, Beam to Cast/AirPlay, AirPlay Receiving, custom image screensavers, and network device renaming) while introducing significant enhancements to audio routing, Bluetooth workflows, wireless management, power stability, and round-screen ergonomics:
+
+### Hardware Power Control, AutoEQ & Jack Detection (v1.8.0)
+- **SGM41513 & CW2217 Hardware Battery Control**: Direct I2C charger limit control (`60%` / `80%` / `85%` / `90%` / `95%` / `Off` with 5% hysteresis, **Charge to 100% Once**, charge current limit, and battery temperature cutoff on `i2c-2` `0x1a`) plus CW2217 (`i2c-2` `0x64`) live signed `mA` telemetry in Battery Usage History and Device Info.
+- **AutoEQ Importer & Per-Device / Per-Jack EQ**: Imports ParametricEQ/FixedBandEQ `.txt` files from `/tmp/sdcard/EQ` into custom PEQ slots (with a shelf-filter Skip / Approximate / Cancel prompt), persists custom slot names, and automatically switches presets across Bluetooth device MACs and wired headphone jacks (`3.5mm` / `4.4mm`).
+- **3.5mm & 4.4mm Jack Detection**: Polls verified kernel `/dev/gpio` (`pb20`) and `/dev/jz_adc_aux_2` alongside `mq_player`, showing a live `3.5` / `4.4` indicator on the Home status bar and `Audio Jack` in Device Info.
+- **Manual NTP Clock Sync & Wireless/Scan Optimizations**: Non-blocking **Sync Time Now** under **Settings > Device > Language and clock**, unset-clock resilience in Battery Usage History, Bluetooth TX `pscan`-only + BR/EDR inquiry filtering, Broadcom `wl mpc 1` / `wl PM 2` coexistence, and exFAT `d_type` fast scanning.
+- **Community Attribution**: Incorporates hardware register research, AutoEQ parsing conventions, and power/wireless optimization ideas from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later), verified against live V2.57 hardware.
 
 ### Track Artwork & Selection Ergonomics (v1.6-custom / v1.7-custom)
 - **Album Art Thumbnails**: Renders 36×36 thumbnail tiles for tracks across Library Songs, Folder Browser, Playlist View, Search results, and Up Next lists. Fully integrated with upstream's `rowpool` virtualization for smooth 60 FPS scrolling without heap allocation.
@@ -88,7 +95,8 @@ This fork builds upon upstream [b0hemia/diskos v1.2.3](https://github.com/b0hemi
 ## Features
 
 - **Bespoke Circular UI** — Native 360×360 round-screen interface built on LVGL 9, featuring 8 distinct themes (Bauhaus, Blueprint, Hi-Fi, Terminal, Stone, Zine, and more) with smooth 60 FPS transitions and edge-swipe gestures.
-- **Bit-Perfect Local Audio** — Retains FiiO's native audio daemon (`mq_player`) and kernel ioctl routing across all 4× Cirrus Logic CS43131 balanced DACs, supporting FLAC, DSD, WAV, MP3, AAC, and Ogg Opus.
+- **Bit-Perfect Local Audio** — Retains FiiO's native audio daemon (`mq_player`) and kernel ioctl routing across dual Cirrus Logic CS43131 balanced DACs, supporting FLAC, DSD, WAV, MP3, AAC, and Ogg Opus.
+- **AutoEQ Import & Per-Device / Per-Jack EQ** — Imports `.txt` AutoEQ profiles from `/tmp/sdcard/EQ`, supports custom slot names, detects live 3.5mm/4.4mm headphone jacks, and remembers separate EQ profiles per Bluetooth device and wired jack.
 - **Track Artwork in Song Lists** — Renders 36×36 album art thumbnails across Library Songs, Folder Browser, Playlist View, Search, and Up Next lists.
 - **Low-Battery Safety & Shutdown** — Notices at <=10% and <=5%, 100% full notice, and a 30-second safe turn-off countdown dialog at 0% battery.
 - **Complex Text Shaping** — HarfBuzz and SheenBidi text shaping for Gurmukhi, Devanagari, Urdu, and Hebrew text with right-to-left scrolling.
@@ -98,7 +106,7 @@ This fork builds upon upstream [b0hemia/diskos v1.2.3](https://github.com/b0hemi
 - **External USB DAC Host Audio** — Bit-perfect digital audio output to external USB DACs over USB-C OTG (Mode 4).
 - **Browser Remote Control & Web UI** — Built-in lightweight HTTP/WebSocket daemon (`diskos-webd`) on port 8080 for wireless playback control, queue jumping, volume management, and direct drag-and-drop MicroSD file uploads over Wi-Fi.
 - **Dedicated Mode Lockdown** — Distraction-free full-screen dashboards for USB DAC Host Mode, Bluetooth Audio Sink (with phone AVRCP controls), and USB Mass Storage.
-- **Power & Sleep Stability** — Real-time ADC fuel-gauge battery tracking, 24-hour circular usage dial, optional Touch-to-Wake (CST816T deep sleep at 0mA), zero-blink single-press power button wake, and multi-stage safe shutdown.
+- **Power, Battery Protection & Clock Sync** — SGM41513 hardware charging limits/current/temperature cutoffs, CW2217 live mA fuel-gauge telemetry, 24-hour circular usage dial, manual NTP **Sync Time Now**, optional Touch-to-Wake (CST816T deep sleep at 0mA), zero-blink single-press power button wake, and multi-stage safe shutdown.
 - **Dual-Boot Hardware Fallback** — Hold **Volume Up** during power-on to boot into the stock FiiO UI at any time without reflashing or altering settings.
 
 ## Screenshots
@@ -267,22 +275,22 @@ bash vendor/setup-macos.sh
 |    |-- /usr/data/etc/ (Saved settings, SQLite databases, Wi-Fi keys)          |
 |                                                                               |
 |  [ Audio Hardware Routing ]                                                   |
-|    |-- POSIX Queue (/player) <---> mq_player <---> /dev/cs43131{a,b,c,d}     |
-|    |-- Four Cirrus Logic CS43131 Balanced DACs (L+/L-/R+/R-)                  |
+|    |-- POSIX Queue (/player) <---> mq_player <---> /dev/cs43131, /dev/cs43131c |
+|    |-- Dual Cirrus Logic CS43131 Balanced DACs (3.5mm SE + 4.4mm Bal)       |
 +-------------------------------------------------------------------------------+
 ```
 
 1. **Image Generation**: The installer extracts the official SquashFS rootfs from your firmware ZIP, injects the diskOS boot hook, and builds a verified image locally.
 2. **Fail-Closed Execution**: On boot, `/etc/init.d/S97diskos_install` checks hardware button overrides and validates the UI binary's SHA-256 hash against a baked manifest. If verification fails or Volume Up is held, the device boots the stock FiiO UI.
-3. **Audio Architecture**: The stock playback daemon (`mq_player`) manages all hardware decoding and DAC configuration via direct kernel ioctls on `/dev/cs43131{,b,c,d}`. `mq_ui` and `diskos-webd` communicate with the player via POSIX message queues (`/player`), preserving bit-perfect sound output.
+3. **Audio Architecture**: The stock playback daemon (`mq_player`) manages all hardware decoding and DAC configuration via direct kernel ioctls on `/dev/cs43131` and `/dev/cs43131c`. `mq_ui` and `diskos-webd` communicate with the player via POSIX message queues (`/player`), preserving bit-perfect sound output.
 
 ## Known Hardware Scope & Limits
 
 - **Wi-Fi**: 2.4 GHz only. The wireless chip is a Broadcom BCM43438 / AP6212 (Wi-Fi + BT over UART); there is **no 5 GHz** hardware support.
 - **Display & Acceleration**: UI rendering is performed on the CPU via LVGL 9 with MIPS MSA SIMD optimization. The Ingenic X2000 has no GPU, VPU, or hardware JPEG decoder.
-- **Audio Controls**: The four CS43131 DACs are driven by kernel ioctls, not standard ALSA mixer controls.
+- **Audio Controls**: The dual CS43131 DACs are driven by kernel ioctls, not standard ALSA mixer controls.
 - **Mask-ROM Flashing**: The hardware mask-ROM USB link permits roughly one flashing run per power cycle. If a run stalls during connection, power-cycle the Disc back into mask-ROM mode and retry.
-- **Firmware Variations**: AirPlay Receiving and USB Audio Output require stock firmware V2.40 or V2.57. On V2.57, Custom EQ edits ten-band USER presets; advanced parametric presets stay view-only.
+- **Firmware Variations**: AirPlay Receiving and USB Audio Output require stock firmware V2.40 or V2.57. On V2.57, Custom EQ edits ten-band USER presets and supports AutoEQ import; stock `mq_player` PEQ DSP applies peaking biquads only (shelf filters offer Skip / Approximate / Cancel on import), and custom presets using non-standard shapes remain view-only in the 10-band editor.
 
 ## Troubleshooting & Recovery
 
@@ -319,6 +327,11 @@ For a comprehensive error code table (`E1xx` preflight, `E2xx` build, `E3xx` fla
 Bug reports, hardware findings, documentation fixes, and focused patches are welcome.
 Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing flashing or security-sensitive code.
 Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
+
+## Credits & Acknowledgments
+
+- **[b0hemia/diskos](https://github.com/b0hemia/diskos)** — Upstream diskOS project (GPL-3.0-or-later) providing the installer, LVGL 9 UI architecture, Beam/AirPlay, themes, and recovery safety architecture.
+- **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** — Open-source Snowsky Disc firmware project (GPL-3.0-or-later), credited for SGM41513/CW2217 I2C register findings, AutoEQ `.txt` import and per-device EQ concepts, Broadcom Wi-Fi/BT power and coexistence tuning (`wl mpc 1` / `wl PM 2` / `pscan`), exFAT `d_type` library scanning optimization, and hardware cross-references verified on live V2.57 hardware.
 
 ## License and Support
 

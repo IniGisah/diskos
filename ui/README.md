@@ -31,7 +31,7 @@ Built with **LVGL 9.2.2** (software renderer) on a static-musl mipsel toolchain.
 | Now Playing + art | `ui.c` / `ui.h`, `art.c` / `art.h`, `artcache.c`, `artstore.c` (shared cover cache), `artquota.h`, `artmigrate.h`, `saver.c`, `songinfo.c`, `npmenus.c`, `albumwall.c` |
 | Library / browse | `home.c`, `library.c`, `rowpool.c` (virtualized list rows), `musicdb.c`, `search.c`, `playlistview.c`, `folderbrowser.c`, `upnext.c`, `scanner.c` |
 | Text shaping | `fontft.c`, `indic.c`, `indic_faces.c`, `indic_layout.c`, `indic_rtl.c`, `indic_viewport.c` (Gurmukhi, Devanagari, Urdu, Hebrew) |
-| Settings / features | `settings.c`, `power.c` / `power.h`, `usage.c`, `webui.c` / `webui.h`, `eqcustom.c`, `quicksettings.c`, `modes.c`, `kbinput.c`, `colorpick.c`, `toast.c`, `apps.c`, `debug_ui.c`, `fwcaps.c` |
+| Settings / features | `settings.c`, `power.c` / `power.h`, `charger_i2c.c` / `charger_i2c.h`, `usage.c`, `webui.c` / `webui.h`, `eqcustom.c`, `autoeq.c` / `autoeq.h`, `jack_detect.c` / `jack_detect.h`, `quicksettings.c`, `modes.c`, `kbinput.c`, `colorpick.c`, `toast.c`, `apps.c`, `debug_ui.c`, `fwcaps.c` |
 | Connectivity & Modes | `wifi.c`, `bt.c`, `modelock.c` / `modelock.h`, `bt_codec_observe.c` / `bt_codec_observe.h`, `bt_prepare.c`, `weather.c`, `lyrics.c`, `lastfm.c` / `lastfm_ui.c` |
 | Bundled third-party | `third_party/freetype-2.13.3/` (FTL), `third_party/harfbuzz-14.6.0/` (Old MIT), `third_party/SheenBidi-3.0.0/` (Apache-2.0), `sqlite3.c` (public domain), `jsmn.h` (MIT), `md5.c` (public domain), `font_*.c` (generated glyph data) |
 | Dev/diagnostic tools | `fbshot.c`, and other small on-device helpers (not part of the shipped UI) |
@@ -164,6 +164,7 @@ The installer keeps the stock `mq_player` audio engine; only the UI is replaced.
 The "something" theme is an independent design; it is not affiliated with or endorsed by Nothing Technology Limited.
 
 Bundled components retain their own licences, including LGPL-2.1-or-later for libplist.
+SGM41513/CW2217 I2C charger/fuel-gauge register research, AutoEQ parsing conventions, and wireless/exFAT optimization ideas in `charger_i2c.c`, `autoeq.c`, `wifi.c`, `bt.c`, and `scanner.c` incorporate work from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later).
 See [the complete component index](../NOTICE.md) and [licence texts](../licenses/README.md).
 
 ## Contributing

@@ -463,7 +463,7 @@ The `0689` path (`ui_apply_eq`, range 0-20) selects them with `0689000C0009` / `
 ---
 
 ## 5f. V2.57 `mq_player` hardware, jack detection, and PEQ RE
-Static disassembly and live device probes against stock V2.57 `mq_player`:
+Static disassembly and live device probes against stock V2.57 `mq_player` (cross-referenced with [olegantonyan/discfw](https://github.com/olegantonyan/discfw), GPL-3.0-or-later):
 - **`0x4e8924` (`cs43131_init`):** Opens only `/dev/cs43131` and `/dev/cs43131c` (`O_RDWR`); `/dev/cs43131b` and `/dev/cs43131d` are unused strings and do not exist on `/sys/bus/i2c/devices/3-*`.
 - **`0x4083e4` / `0x4f2564` (3.5 mm jack detect):** `ioctl(fd, 0x2000477a, "pb20")` on `/dev/gpio` returns `1` plugged, `0` unplugged, debounced over 3 polls (`sltiu v0, v0, 3` at `0x4f25a8`).
 - **`0x4e22f4` / `0x4e2248` / `0x4f22d0` (4.4 mm jack detect, `adc_bal_det_handler`):** Opens `/dev/jz_adc_aux_2`, calls `ioctl(fd, 0x2000410b, 0)` (`0x4e22f4`), reads `uint32_t` mV (`0x4e2248`), classifies `mv >= 1501 || (mv >= 801 && mv <= 949)` as plugged and `1151 <= mv <= 1349` as unplugged, debounced over 4 polls (`sltiu a0, a0, 4` at `0x4f2334`). Does not emit an `/ui` mqueue frame.

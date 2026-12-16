@@ -20,8 +20,7 @@ Resolve assumptions by reading the source first.
 
 - Wireless chip is **BCM43438 / AP6212 (2.4 GHz only, BT over UART)**. There is **no 5 GHz**.
   (Old notes saying "BCM4345C5" are wrong - those `.hcd` files are leftovers for other models.)
-- **Four CS43131 DACs**, fully balanced (L+/L-/R+/R-), driven by a kernel driver via **ioctl**
-  on `/dev/cs43131{,b,c,d}` - **not** via ALSA controls.
+- **Two CS43131 DACs**, dual-mono differential (`3-0030` `/dev/cs43131` and `3-0032` `/dev/cs43131c`), driven by a kernel driver via **ioctl** - **not** via ALSA controls. (`/dev/cs43131b` and `/dev/cs43131d` do not exist on the Disc.)
 - **No physical LED** on the unit. `/sys/class/leds` is empty; `RGB_*` config fields are
   vestigial. Plan no LED features.
 - **No GPU / VPU / hardware JPEG or thermal sensors; no DVFS interface is exposed.**

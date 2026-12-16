@@ -17,7 +17,7 @@ diskOS is a touch interface for the FiiO Snowsky Disc's 360x360 screen. Local pl
 
 ### Home
 
-Home shows the time, date, battery, current song, and a weather glance when weather is enabled. Tap Library to browse music, Search to find a song, the play button to pause or resume, or the current song to open Now Playing. In halo, the now-playing island's border shows playback progress. Tap the weather glance, including "Weather unavailable", to open Weather. Swipe left to Apps, swipe down from the top edge for Quick Settings, or use the left-edge right swipe to go back from other screens.
+Home shows the time, date, battery, live headphone jack badge (`3.5` or `4.4` when plugged), current song, and a weather glance when weather is enabled. Tap Library to browse music, Search to find a song, the play button to pause or resume, or the current song to open Now Playing. In halo, the now-playing island's border shows playback progress. Tap the weather glance, including "Weather unavailable", to open Weather. Swipe left to Apps, swipe down from the top edge for Quick Settings, or use the left-edge right swipe to go back from other screens.
 
 <table>
 <tr>
@@ -168,7 +168,7 @@ Lyrics first looks for a local .lrc beside the song, then lyrics embedded in its
 
 ### Equalizer
 
-The Equalizer row offers Off, Jazz, Rock, R&B, Hip-Hop, Pop, Dance, Classical, Retro, Sibilance 1 and 2, and USER1 through USER10. Custom EQ shows ten fixed bands from 32 Hz to 16 kHz plus a master level; choose a USER slot, scroll sideways to reach more bands, and drag its sliders within -12 to +12 dB. The controls leave space for longer fitted page titles. If a slot cannot be read, the previous curve and slot stay visible; editing is refused until a successful read. Retry the slot selection. On firmware where the stock curve can be written, changes save to that slot and are sent to the player. On V2.57 the editor works like the stock one: each change edits one band of a ten-band USER preset, keeps the other bands and their Q values, and the saved row is read back after each change. Advanced parametric presets made elsewhere stay view-only.
+The Equalizer row offers Off, Jazz, Rock, R&B, Hip-Hop, Pop, Dance, Classical, Retro, Sibilance 1 and 2, and USER1 through USER10. Custom EQ shows ten fixed bands from 32 Hz to 16 kHz plus a master level; choose a USER slot, scroll sideways to reach more bands, and drag its sliders within -12 to +12 dB. The controls leave space for longer fitted page titles. If a slot cannot be read, the previous curve and slot stay visible; editing is refused until a successful read. Retry the slot selection. On firmware where the stock curve can be written, changes save to that slot and are sent to the player. On V2.57 the editor works like the stock one: each change edits one band of a ten-band USER preset, keeps the other bands and their Q values, and the saved row is read back after each change. Advanced parametric presets made elsewhere stay view-only. **Import AutoEQ** loads ParametricEQ/FixedBandEQ `.txt` profiles from `/tmp/sdcard/EQ` into a chosen USER slot (displaying a Skip / Approximate / Cancel prompt if shelf filters are present, since V2.57 `mq_player` applies peaking biquads only) and persists custom slot names, while **Per-Device EQ** remembers separate EQ presets for each Bluetooth MAC address and wired headphone jack (`3.5mm` / `4.4mm`).
 
 <table>
 <tr>
@@ -290,6 +290,8 @@ Audio controls equalization, DAC options and output limits. External USB Audio r
 |---|---|
 | Equalizer | Off by default; open the list of built-in and USER presets. |
 | Custom EQ | Open the ten-band USER preset editor. |
+| Import AutoEQ | Import ParametricEQ or FixedBandEQ `.txt` files from `/tmp/sdcard/EQ` into a custom USER slot. |
+| Per-Device EQ | On by default; automatically remember and restore EQ presets per Bluetooth device MAC and wired jack (`3.5mm` / `4.4mm`). |
 
 #### Sound
 
@@ -439,9 +441,12 @@ firmware gets notices without diskOS's empty-battery shutdown.
 
 | Row | Action and default |
 |---|---|
-| Usage History | Open the 24-hour circular battery and activity usage dial. |
-| Charging Limit | Off by default; V2.57 can request the stock charging optimization, around 80%. |
+| Charge Limit | Off by default; SGM41513 hardware I2C limit at `60%`, `80%`, `85%`, `90%`, or `95%` with 5% hysteresis. |
+| Charge to 100% Once | Temporarily bypasses the active Charge Limit for one full charge cycle. |
+| Charge Current | Adjusts SGM41513 charging current limit (`ICHG` in mA steps). |
+| Charge Temp Limit | Configures the battery thermal charging cutoff threshold. |
 | Idle Power-off | Off by default; V2.57 offers 5, 10, 30, 60, 90, or 120 minutes without playback or input. |
+| Battery Usage History | Open the 24-hour circular battery and activity usage dial with CW2217 live mA telemetry; saved days remain visible with a `"Clock unset"` badge if system time is unset. |
 
 <table>
 <tr>
@@ -457,6 +462,7 @@ firmware gets notices without diskOS's empty-battery shutdown.
 |---|---|
 | Language | English by default; choose Simplified Chinese, Traditional Chinese, Japanese, Korean, Spanish, Portuguese, Italian, German, French, or Russian. Missing translated strings fall back to English. |
 | Automatic Time | On by default; network time takes effect after the next restart and Wi-Fi connection. |
+| Sync Time Now | Manually synchronize the system clock and `/dev/rtc0` over Wi-Fi via NTP (`time.cloudflare.com`, `time.google.com`, `pool.ntp.org`, `0.cn.pool.ntp.org`). |
 | Set Date & Time | Open the controls to set the clock by hand. |
 | Time Zone | Automatic by default; open the list to choose a time zone. |
 | 24-Hour Time | On by default; switch between 24-hour and 12-hour time. |
@@ -471,7 +477,7 @@ firmware gets notices without diskOS's empty-battery shutdown.
 
 | Row | Action and default |
 |---|---|
-| Device Info | Open a dialog showing model, firmware, diskOS version and build identifier, addresses, storage, and battery charge, health and cycles. |
+| Device Info | Open a dialog showing model, firmware, diskOS version and build identifier, addresses, audio jack (`3.5mm` / `4.4mm` / `Unplugged`), storage, battery charge, live CW2217 current (`mA`), health, temperature, and cycles. |
 
 #### Updates
 
@@ -578,8 +584,8 @@ The physical play/pause button controls local playback through the stock player.
 The scanner indexes common music formats and also recognizes AAC, OGG, OPUS, APE, AIFF/AIF, WMA, DSF,
 DFF, DTS, external CUE sheets, and SACD ISO tracks; indexing a format does not ensure the stock
 player can play it. Browse Files supports folder-scoped queues and folder shuffle play. V2.09
-playlist and book playback may fail. V2.57's Custom EQ editor is view-only, although Gain is
-available; older firmware has no Bluetooth codec choice. Up Next displays upcoming queue and history,
+playlist and book playback may fail. On V2.57, Custom EQ edits ten-band USER presets and supports
+AutoEQ `.txt` import (though stock `mq_player` PEQ DSP applies peaking biquads only, so AutoEQ shelf filters offer Skip / Approximate / Cancel and non-standard parametric presets stay view-only), while Gain is available; older firmware has no Bluetooth codec choice. Up Next displays upcoming queue and history,
 and network services and Bluetooth codec behavior remain experimental.
 
 When using USB Audio mode, if the external DAC is unplugged, playback automatically pauses, the player safely re-routes to a null sink, and diskOS blocks playback commands until reconnected. Once the USB DAC is plugged back in, a normal tap on Play cleanly resumes playback from the paused position.

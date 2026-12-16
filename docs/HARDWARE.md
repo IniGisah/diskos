@@ -75,7 +75,7 @@ Two Cirrus **CS43131** chips on I2C bus 3 (verified on live hardware and V2.57 `
 | 3-0030 | cs43131  | `/dev/cs43131`  (248) |
 | 3-0032 | cs43131c | `/dev/cs43131c` (247) |
 
-Earlier notes listed four chips (`cs43131b`/`3-0031` and `cs43131d`/`3-0033`), which come from shared multi-product strings inside the driver/binary; `/dev/cs43131b`, `/dev/cs43131d`, `3-0031`, and `3-0033` do not exist on the Disc. Stock `mq_player` V2.57 opens only `/dev/cs43131` and `/dev/cs43131c`, wired for both the 3.5 mm single-ended output and the 4.4 mm balanced output (dual-mono differential CS43131 pair).
+Earlier notes listed four chips (`cs43131b`/`3-0031` and `cs43131d`/`3-0033`), which come from shared multi-product strings inside the driver/binary; `/dev/cs43131b`, `/dev/cs43131d`, `3-0031`, and `3-0033` do not exist on the Disc. Stock `mq_player` V2.57 opens only `/dev/cs43131` and `/dev/cs43131c`, wired for both the 3.5 mm single-ended output and the 4.4 mm balanced output (dual-mono differential CS43131 pair). (Hardware findings cross-checked with [olegantonyan/discfw](https://github.com/olegantonyan/discfw) and verified on live V2.57 hardware.)
 
 Each CS43131 is a stereo DAC + integrated headphone amp; the family supports PCM to
 384 kHz and **DSD64/128/256**. Control is via a **custom FiiO `cs43131` kernel driver**
@@ -192,7 +192,7 @@ the hardware keys via event0.
 The fuel gauge exposes capacity and voltage (note: sysfs `current_now` reads a coarse `0`/`1` flag rather than milliamps). Live-verified I2C registers on bus 2 (`I2C_SLAVE_FORCE`, bound by kernel drivers):
 - **SGM41513 (`2-001a`):** `REG01` (`CHG_CONFIG`, bit 4 enables charging), `REG02` (`ICHG` limit, bits `[5:0]` at 60 mA/step), `REG04` (`VREG`, bits `[7:3]` at 32 mV/step from 3856 mV), `REG07` (JEITA/TMR). `REG00` (`EN_HIZ` / `IINDPM`) must not be touched by UI userspace.
 - **CW2217 (`2-0064`):** registers `0x0e..0x0f` hold signed 16-bit big-endian current counts (`raw * 524 / 670` mA), verified live while sysfs `current_now` reports `0`.
-`/dev/usbcc_ioctl` is the PD/CC control path. Charging behavior depends on the board and driver configuration.
+`/dev/usbcc_ioctl` is the PD/CC control path. Charging behavior depends on the board and driver configuration. (SGM41513 and CW2217 I2C register conventions incorporate research from [olegantonyan/discfw](https://github.com/olegantonyan/discfw), verified on live V2.57 hardware.)
 
 ---
 
