@@ -14,8 +14,9 @@ SOURCE = ROOT / 'corresponding-source' / 'linux-squashfs-musl'
 class SquashFSBuildPins(unittest.TestCase):
     def test_zlib_download_matches_corresponding_source_archive(self):
         script = BUILD.read_text()
+        self.assertIn('corresponding-source/linux-squashfs-musl', script)
         self.assertIn(
-            'fetch zlib-1.3.2.tar.gz https://zlib.net/zlib-1.3.2.tar.gz "$ZLIB_SHA256"',
+            'fetch zlib-1.3.2.tar.gz https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz "$ZLIB_SHA256"',
             script)
         pin = re.search(r'^ZLIB_SHA256=([0-9a-f]{64})$', script, re.MULTILINE)
         self.assertIsNotNone(pin)

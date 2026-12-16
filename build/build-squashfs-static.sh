@@ -41,7 +41,12 @@ export CONFIG_SITE=/dev/null
 
 fetch() {
   local name=$1 url=$2 sha=$3
-  curl --fail --location --proto '=https' --tlsv1.2 "$url" -o "$OUTDIR/sources/$name"
+  local cached="$ROOT/corresponding-source/linux-squashfs-musl/$name"
+  if [[ -f "$cached" ]]; then
+    cp -- "$cached" "$OUTDIR/sources/$name"
+  else
+    curl --fail --location --proto '=https' --tlsv1.2 "$url" -o "$OUTDIR/sources/$name"
+  fi
   printf '%s  %s\n' "$sha" "$name" >> "$OUTDIR/sources/SHA256SUMS"
   (cd "$OUTDIR/sources"; printf '%s  %s\n' "$sha" "$name" | sha256sum -c -)
   tar -xf "$OUTDIR/sources/$name" -C "$WORK"
@@ -49,7 +54,7 @@ fetch() {
 fetch musl-1.2.5.tar.gz https://musl.libc.org/releases/musl-1.2.5.tar.gz "$MUSL_SHA256"
 fetch squashfs-tools-4.6.1.tar.gz https://github.com/plougher/squashfs-tools/archive/refs/tags/4.6.1.tar.gz "$SQUASHFS_SHA256"
 fetch lzo-2.10.tar.gz https://www.oberhumer.com/opensource/lzo/download/lzo-2.10.tar.gz "$LZO_SHA256"
-fetch zlib-1.3.2.tar.gz https://zlib.net/zlib-1.3.2.tar.gz "$ZLIB_SHA256"
+fetch zlib-1.3.2.tar.gz https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz "$ZLIB_SHA256"
 fetch xz-5.8.4.tar.xz https://github.com/tukaani-project/xz/releases/download/v5.8.4/xz-5.8.4.tar.xz "$XZ_SHA256"
 
 # Build musl's documented gcc wrapper locally, pinning libc rather than depending
