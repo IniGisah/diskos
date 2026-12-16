@@ -3499,6 +3499,7 @@ done:
 }
 static void hwclock_save_tick(lv_timer_t *t){
     (void)t;
+    if(time(NULL) < 1600000000) return;      /* never overwrite RTC with an unset 2020 clock */
     if(g_rtc_pid) return;                    /* the previous save is still in flight: its poll times it out */
     defer_reap_sweep();
     if(!defer_reap_has_slot()) return;       /* same leak bound as run_bounded: never a child we couldn't reap */

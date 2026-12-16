@@ -11,6 +11,7 @@
 #include "theme.h"
 #include "theme_kit.h"
 #include "charger_i2c.h"
+#include "usage_logic.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -27,7 +28,6 @@
 #define FL_SCR   2
 #define FL_PLAY  4
 
-typedef struct { uint32_t t; uint8_t pct, fl; uint16_t pad; } usmp_t;
 static usmp_t g_s[US_CAP];                 /* ring, oldest at g_head when full */
 static int g_head, g_n;
 static int g_batt = -1, g_chg;
@@ -102,17 +102,31 @@ void usage_note_battery(int pct, int charging){
 void usage_tick(int screen_on, int playing){
     ensure_loaded();
     time_t now = time(NULL);
-    if(now < 1600000000) return;                           /* clock not set yet: record nothing */
+    if(now < (time_t)USAGE_VALID_EPOCH) return;            /* clock not set yet: record nothing */
+    int ma = charger_last_ma();
+    int chg_now = g_chg || (ma != CHARGER_MA_UNAVAILABLE && ma >= 15);
+    uint8_t cur_fl = (chg_now ? FL_CHG : 0) | (screen_on ? FL_SCR : 0) | (playing ? FL_PLAY : 0);
     uint32_t m = (uint32_t)(now / 60);
-    if(!g_cur_min) g_cur_min = m;
-    if(m != g_cur_min){
-        if(g_batt >= 0) push(g_cur_min * 60u, g_batt, g_acc);
-        g_cur_min = m; g_acc = 0;
-        g_unsaved++;
-        int threshold = (g_chg || screen_on) ? 10 : 15;
-        if(g_unsaved >= threshold) usage_save();
+    uint32_t mt = m * 60u;
+    if(g_batt >= 0){
+        if(g_n > 0 && at(g_n - 1)->t == mt){
+            at(g_n - 1)->pct = (uint8_t)g_batt;
+            at(g_n - 1)->fl |= cur_fl;
+            g_cur_min = m;
+            g_acc = at(g_n - 1)->fl;
+            return;
+        }
+        if(!g_cur_min || m != g_cur_min){
+            push(mt, g_batt, cur_fl);
+            g_cur_min = m;
+            g_acc = cur_fl;
+            g_unsaved++;
+            int threshold = (chg_now || screen_on) ? 10 : 15;
+            if(g_unsaved >= threshold) usage_save();
+            return;
+        }
     }
-    g_acc |= (g_chg ? FL_CHG : 0) | (screen_on ? FL_SCR : 0) | (playing ? FL_PLAY : 0);
+    g_acc |= cur_fl;
 }
 
 /* ================================ the screen ================================ */
@@ -139,14 +153,6 @@ static lv_point_precise_t pol(float r, float a){
     float rad = a * 3.14159265f / 180.0f;
     lv_point_precise_t p = { (lv_value_precise_t)(CX + r * cosf(rad)), (lv_value_precise_t)(CY + r * sinf(rad)) };
     return p;
-}
-
-static void window_of(int day, uint32_t *from, uint32_t *to){
-    time_t now = time(NULL);
-    if(day == 0){ *to = (uint32_t)now; *from = *to - 86400u + 60u; return; }
-    struct tm lt; localtime_r(&now, &lt); lt.tm_hour = lt.tm_min = lt.tm_sec = 0; lt.tm_isdst = -1;
-    time_t mid = mktime(&lt);                               /* today 00:00 */
-    *from = (uint32_t)(mid - (time_t)day * 86400); *to = *from + 86400u - 60u;
 }
 
 static void arc(lv_layer_t *L, float r, int w, float a0, float a1, lv_color_t c, lv_opa_t opa){
@@ -217,7 +223,13 @@ static void fill_band(uint32_t from, uint32_t to){
 
 static void draw(void){
     if(!g_canvas) return;
-    uint32_t from, to; window_of(g_day, &from, &to);
+    time_t now = time(NULL);
+    uint32_t from = 0, to = 0;
+    int max_day = 0, clock_ok = 0, is_live_24h = 0;
+    if(g_day < 0) g_day = 0;
+    usage_resolve_window(now, g_s, g_head, g_n, US_CAP, g_day,
+                         &from, &to, &max_day, &clock_ok, &is_live_24h);
+    if(g_day > max_day) g_day = max_day;
     lv_canvas_fill_bg(g_canvas, TC(CANVAS), LV_OPA_COVER);
     fill_band(from, to);
 
@@ -276,7 +288,7 @@ static void draw(void){
         }
         if(run_s >= 0){ float a1 = pa + 0.25f; if(a1 < sa0) a1 += 360.0f; arc(&L, RS, 5, sa0, a1, c_amber, LV_OPA_COVER); }
         if(run_p >= 0){ float a1 = pa + 0.25f; if(a1 < pa0) a1 += 360.0f; arc(&L, RP, 5, pa0, a1, c_play, LV_OPA_COVER); }
-        if(g_day == 0 && p){                                 /* now: a hairline and a dot on the line */
+        if(is_live_24h && p){                               /* now: a hairline and a dot on the line */
             line(&L, pol(R0 - 2, pa), pol(R1 + 10, pa), 1, TC(TEXT_MUTED), LV_OPA_COVER);
             lv_draw_rect_dsc_t dd; lv_draw_rect_dsc_init(&dd);
             dd.bg_color = TC(TEXT_PRIMARY); dd.radius = LV_RADIUS_CIRCLE; dd.border_color = TC(CANVAS); dd.border_width = 2;
@@ -288,27 +300,39 @@ static void draw(void){
     lv_canvas_finish_layer(g_canvas, &L);
 
     /* the centre */
-    static const char *const NAMES[] = { "LAST 24 H", "YESTERDAY" };
     char t[48];
-    if(g_day < 2) snprintf(t, sizeof t, "%s", NAMES[g_day]);
-    else {
-        time_t f = (time_t)from; struct tm lt; localtime_r(&f, &lt); strftime(t, sizeof t, "%a %d %b", &lt);
-        for(char *c = t; *c; c++) if(*c >= 'a' && *c <= 'z') *c -= 32;
+    if(is_live_24h){
+        snprintf(t, sizeof t, "LAST 24 H");
+    } else if(from > 0){
+        uint32_t yest = clock_ok ? (usage_local_midnight((uint32_t)now) - 86400u) : 0u;
+        if(yest && from == yest){
+            snprintf(t, sizeof t, "YESTERDAY");
+        } else {
+            time_t f = (time_t)from; struct tm lt; localtime_r(&f, &lt);
+            strftime(t, sizeof t, "%a %d %b", &lt);
+            for(char *c = t; *c; c++) if(*c >= 'a' && *c <= 'z') *c -= 32;
+        }
+    } else {
+        snprintf(t, sizeof t, "LAST 24 H");
     }
     lv_label_set_text(g_title, t);
     char b[64], d1[24], d2[24];
+    int ma = charger_last_ma();
+    int held = charger_held_reason();
+    int is_chg = g_chg || (ma != CHARGER_MA_UNAVAILABLE && ma >= 15);
     if(first < 0){
         if(g_day == 0 && g_batt >= 0){
-            int ma = charger_last_ma();
-            int held = charger_held_reason();
             snprintf(b, sizeof b, "%d%%", g_batt);
             lv_label_set_text(g_pct, b);
-            if(held == CHARGER_HELD_LIMIT){
+            if(!clock_ok){
+                if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Clock unset · %+d mA", ma);
+                else snprintf(b, sizeof b, "Set Date & Time");
+            } else if(held == CHARGER_HELD_LIMIT){
                 if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Limit %d%% (%+d mA)", charger_limit_pct(), ma);
                 else snprintf(b, sizeof b, "Limit %d%%", charger_limit_pct());
             } else if(held == CHARGER_HELD_TEMP){
                 snprintf(b, sizeof b, "Charging paused (warm)");
-            } else if(g_chg){
+            } else if(is_chg){
                 if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Charging (%+d mA)", ma);
                 else snprintf(b, sizeof b, "Charging");
             } else if(ma != CHARGER_MA_UNAVAILABLE){
@@ -324,9 +348,7 @@ static void draw(void){
         lv_obj_add_flag(g_leg_s, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(g_leg_p, LV_OBJ_FLAG_HIDDEN);
     } else {
         const usmp_t *s_last = at(last), *s_first = at(first);
-        if(g_day == 0){
-            int ma = charger_last_ma();
-            int held = charger_held_reason();
+        if(is_live_24h){
             snprintf(b, sizeof b, "%d%%", g_batt >= 0 ? g_batt : s_last->pct); lv_label_set_text(g_pct, b);
             if(held == CHARGER_HELD_LIMIT){
                 if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Limit %d%% (%+d mA)", charger_limit_pct(), ma);
@@ -334,7 +356,7 @@ static void draw(void){
                 lv_label_set_text(g_sub, b);
             } else if(held == CHARGER_HELD_TEMP){
                 lv_label_set_text(g_sub, "Charging paused (warm)");
-            } else if(g_chg){
+            } else if(is_chg){
                 if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Charging (%+d mA)", ma);
                 else snprintf(b, sizeof b, "Charging");
                 lv_label_set_text(g_sub, b);
@@ -357,6 +379,19 @@ static void draw(void){
                 }
                 lv_label_set_text(g_sub, b);
             }
+        } else if(!clock_ok && g_day == 0 && g_batt >= 0){
+            snprintf(b, sizeof b, "%d%%", g_batt); lv_label_set_text(g_pct, b);
+            if(held == CHARGER_HELD_LIMIT){
+                if(ma != CHARGER_MA_UNAVAILABLE) snprintf(b, sizeof b, "Clock unset · Lim %d%% %+dmA", charger_limit_pct(), ma);
+                else snprintf(b, sizeof b, "Clock unset · Limit %d%%", charger_limit_pct());
+            } else if(is_chg && ma != CHARGER_MA_UNAVAILABLE){
+                snprintf(b, sizeof b, "Clock unset · Chg %+d mA", ma);
+            } else if(ma != CHARGER_MA_UNAVAILABLE){
+                snprintf(b, sizeof b, "Clock unset · %+d mA", ma);
+            } else {
+                snprintf(b, sizeof b, "Set Date & Time");
+            }
+            lv_label_set_text(g_sub, b);
         } else {
             int used = (int)s_first->pct - (int)s_last->pct;
             snprintf(b, sizeof b, "%d%%", s_last->pct); lv_label_set_text(g_pct, b);
@@ -371,13 +406,7 @@ static void draw(void){
         lv_obj_remove_flag(g_leg_s, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(g_leg_p, LV_OBJ_FLAG_HIDDEN);
     }
 
-    int oldest_day = 0;
-    if(g_n){
-        time_t now = time(NULL);
-        oldest_day = (int)((now - (time_t)at(0)->t) / 86400) + 1;
-        if(oldest_day > 6) oldest_day = 6;
-    }
-    int show_prev = (g_day < oldest_day);
+    int show_prev = (g_day < max_day);
     int show_next = (g_day > 0);
 
     if(show_prev) lv_obj_remove_flag(g_prev, LV_OBJ_FLAG_HIDDEN);
@@ -398,7 +427,7 @@ static void draw(void){
 
 static void prev_cb(lv_event_t *e){
     if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
-    if(g_day < 6){ g_day++; draw(); }
+    if(g_day + 1 < USAGE_MAX_SAVED_DAYS){ g_day++; draw(); }
 }
 
 static void next_cb(lv_event_t *e){
