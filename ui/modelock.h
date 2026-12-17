@@ -10,11 +10,21 @@
  * Mode 0 (Local Playback) and Mode 4 (USB DAC Output) do not lock down.
  */
 
+typedef enum {
+    BT_RX_ACT_NONE = 0,
+    BT_RX_ACT_DISCONNECTING,
+    BT_RX_ACT_CONNECTING,
+    BT_RX_ACT_PAIRING,
+    BT_RX_ACT_CODEC_SWITCH
+} bt_rx_action_t;
+
 /* Bluetooth AVRCP state cache (thread-safe) */
 typedef struct {
     int ready;
     int connected;
     int is_playing;
+    int action;
+    char action_target[64];
     char dev_name[64];
     char local_name[64];
     char mac[20];
@@ -66,6 +76,7 @@ void bt_rx_disconnect(void);
 void bt_rx_forget(const char *mac);
 void bt_rx_force_pairing(void);
 int  bt_rx_is_pairing(void);
+void bt_rx_apply_codec_change(const char *codec_arg, int low_latency);
 void bt_show_paired_devices_dialog(void);
 void bt_show_codec_dialog(void);
 void bt_rx_ui_cleanup(void);

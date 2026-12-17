@@ -314,6 +314,69 @@ static inline int bt_rx_extract_bluez_connected(const char *objs, bt_rx_audio_sr
 }
 
 typedef struct {
+    char mac[20];
+    char name[64];
+    int connected;
+} bt_rx_paired_item_t;
+
+/* Extract paired audio-source devices from GetManagedObjects reply, sorted with
+ * any currently connected device at index 0. */
+static inline int bt_rx_extract_paired_devices(const char *objs,
+                                               bt_rx_audio_src_fn is_src, void *ctx,
+                                               bt_rx_paired_item_t *out, int max_devs){
+    if(!out || max_devs <= 0 || !objs || !objs[0]) return 0;
+    int count = 0;
+    const char *p = objs;
+    while(count < max_devs && (p = strstr(p, "object path \"/org/bluez/hci0/dev_")) != NULL){
+        if(!bt_rx_dbus_is_line_obj_hdr(objs, p)){ p += 13; continue; }
+        const char *path = p + 13;
+        const char *q = strchr(path, '"');
+        if(!q) break;
+        size_t plen = (size_t)(q - path);
+        p = q + 1;
+        if(plen != 37) continue;
+
+        const char *next_obj = bt_rx_dbus_find_next_obj(p, objs);
+        const char *end = next_obj ? next_obj : (p + strlen(p));
+
+        if(bt_rx_dbus_extract_bool(p, end, "Paired") != 1) continue;
+
+        char dmac[18];
+        memcpy(dmac, path + 20, 17);
+        dmac[17] = '\0';
+        char mac[20];
+        bt_rx_dbus_to_colon(dmac, mac, (int)sizeof mac);
+        if(!bt_rx_mac_valid(mac)) continue;
+
+        int conn = (bt_rx_dbus_extract_bool(p, end, "Connected") == 1);
+        if(!conn && is_src && !is_src(mac, ctx)) continue;
+
+        int dup = 0;
+        for(int i = 0; i < count; i++){
+            if(bt_rx_mac_eq_ci(out[i].mac, mac)){ dup = 1; break; }
+        }
+        if(dup) continue;
+
+        snprintf(out[count].mac, sizeof out[count].mac, "%s", mac);
+        if(!bt_rx_dbus_extract_tag_range(p, end, "Alias", out[count].name, (int)sizeof out[count].name) &&
+           !bt_rx_dbus_extract_tag_range(p, end, "Name", out[count].name, (int)sizeof out[count].name)){
+            snprintf(out[count].name, sizeof out[count].name, "%s", mac);
+        }
+        out[count].connected = conn ? 1 : 0;
+        count++;
+    }
+    for(int i = 1; i < count; i++){
+        if(out[i].connected){
+            bt_rx_paired_item_t tmp = out[i];
+            for(int j = i; j > 0; j--) out[j] = out[j - 1];
+            out[0] = tmp;
+            break;
+        }
+    }
+    return count;
+}
+
+typedef struct {
     int present;
     int powered;
     int discoverable;
@@ -515,13 +578,18 @@ static inline int bt_rx_extract_acl_mac(const char *hcitool_con, bt_rx_audio_src
 }
 
 /* Reconcile BlueALSA sink PCM, live ACL handle, and BlueZ Device1.Connected.
- * Stale /usr/data/fiio/bt_state == '1' NEVER marks connected without live evidence. */
+ * Stale /usr/data/fiio/bt_state == '1' NEVER marks connected without live evidence.
+ * When force_drop_active is set:
+ *  - if dropped_mac is non-empty, only that MAC is suppressed (allowing a new target MAC
+ *    during device switching to connect immediately while lagging old PCM drains);
+ *  - if dropped_mac is NULL/empty, all MACs are suppressed (force pairing). */
 static inline void bt_rx_reconcile_conn(const char *pcm_list,
                                         const char *hcitool_con,
                                         const char *bluez_connected_mac,
                                         const char *bluez_connected_name,
                                         int stale_bt_state,
                                         int force_drop_active,
+                                        const char *dropped_mac,
                                         bt_rx_audio_src_fn is_audio_src,
                                         void *ctx,
                                         bt_rx_conn_info_t *out){
@@ -533,7 +601,11 @@ static inline void bt_rx_reconcile_conn(const char *pcm_list,
     out->acl_active = bt_rx_extract_acl_mac(hcitool_con, is_audio_src, ctx, acl_mac, (int)sizeof acl_mac);
     out->bluez_connected = bt_rx_mac_valid(bluez_connected_mac);
 
-    if(out->has_sink_pcm){
+    int suppress_all = (force_drop_active && (!dropped_mac || !dropped_mac[0]));
+    int suppress_pcm = (out->has_sink_pcm && force_drop_active &&
+                        (suppress_all || bt_rx_mac_eq_ci(pcm_mac, dropped_mac)));
+
+    if(out->has_sink_pcm && !suppress_pcm){
         out->connected = 1;
         snprintf(out->mac, sizeof out->mac, "%s", pcm_mac);
         if(out->bluez_connected && bt_rx_mac_eq_ci(pcm_mac, bluez_connected_mac) &&
@@ -543,8 +615,11 @@ static inline void bt_rx_reconcile_conn(const char *pcm_list,
         return;
     }
 
-    /* No sink PCM: only consider ACL + BlueZ Connected if user did not just drop */
-    if(!force_drop_active && out->acl_active && out->bluez_connected &&
+    int suppress_acl = (force_drop_active &&
+                        (suppress_all || bt_rx_mac_eq_ci(bluez_connected_mac, dropped_mac)));
+
+    /* No usable sink PCM: consider ACL + BlueZ Connected unless dropped */
+    if(!suppress_acl && out->acl_active && out->bluez_connected &&
        bt_rx_mac_eq_ci(acl_mac, bluez_connected_mac)){
         out->connected = 1;
         for(int i = 0; i < 18; i++){
@@ -628,6 +703,42 @@ static inline int bt_rx_clean_codec_label(const char *raw, char *out, int out_sz
         return 0;
     }
     return 1;
+}
+
+#define BT_RX_CODEC_N 6
+
+static inline const char *bt_rx_codec_cli_name(int idx){
+    switch(idx){
+        case 1:  return "LDAC";
+        case 2:  return "aptX-HD";
+        case 3:  return "aptX";
+        case 4:  return "AAC";
+        case 5:  return "SBC";
+        case 0:
+        default: return "AUTO";
+    }
+}
+
+static inline const char *bt_rx_codec_label(int idx){
+    switch(idx){
+        case 1:  return "LDAC";
+        case 2:  return "aptX-HD";
+        case 3:  return "aptX";
+        case 4:  return "AAC";
+        case 5:  return "SBC";
+        case 0:
+        default: return "Auto (Best)";
+    }
+}
+
+static inline int bt_rx_codec_idx_from_name(const char *s){
+    if(!s || !s[0]) return 0;
+    if(!strcasecmp(s, "LDAC")) return 1;
+    if(!strcasecmp(s, "aptX-HD") || !strcasecmp(s, "aptx_hd") || !strcasecmp(s, "aptXHD")) return 2;
+    if(!strcasecmp(s, "aptX")) return 3;
+    if(!strcasecmp(s, "AAC")) return 4;
+    if(!strcasecmp(s, "SBC")) return 5;
+    return 0;
 }
 
 #endif

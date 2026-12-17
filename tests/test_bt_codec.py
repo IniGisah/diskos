@@ -42,8 +42,9 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def run_wrapper(self, args, ll_enabled=False, custom_exists=False, rx_codec=None,
-                    custom_loc="opt"):
+                    custom_loc="opt", tx_ldac_quality=None):
         env = os.environ.copy()
+        env["DISKOS_BLUEALSA_NO_KILL"] = "1"
         # Custom mock roots (replace specific paths before broader prefixes)
         wrapper_script = (
             self.wrapper_copy.read_text()
@@ -53,6 +54,7 @@ class TestBlueAlsaWrapper(unittest.TestCase):
             .replace("/usr/bin/bluealsa", str(self.stock_bluealsa))
             .replace("/usr/data/bt_rx_ll", str(self.usr_data / "bt_rx_ll"))
             .replace("/usr/data/bt_rx_codec", str(self.usr_data / "bt_rx_codec"))
+            .replace("/usr/data/bt_ldac_quality", str(self.usr_data / "bt_ldac_quality"))
             .replace("/usr/data/diskos.conf", str(self.usr_data / "diskos.conf"))
         )
         test_script = self.root / "run_test_wrapper.sh"
@@ -68,6 +70,11 @@ class TestBlueAlsaWrapper(unittest.TestCase):
             (self.usr_data / "bt_rx_codec").write_text(f"{rx_codec}\n")
         elif (self.usr_data / "bt_rx_codec").exists():
             (self.usr_data / "bt_rx_codec").unlink()
+
+        if tx_ldac_quality is not None:
+            (self.usr_data / "bt_ldac_quality").write_text(f"{tx_ldac_quality}\n")
+        elif (self.usr_data / "bt_ldac_quality").exists():
+            (self.usr_data / "bt_ldac_quality").unlink()
 
         custom_log = self.root / "custom_invoked.log"
         if custom_exists:
@@ -102,7 +109,48 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         res, _, custom_out = self.run_wrapper(args, custom_exists=True, custom_loc="data_bin")
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIsNotNone(custom_out)
-        self.assertIn("COUNT=10|-S|--note=hello world|--glob=*|--profile=a2dp-source|--profile=a2dp-sink|", custom_out)
+        self.assertIn(
+            "COUNT=12|-S|--note=hello world|--glob=*|--profile=a2dp-source|--sbc-quality=medium|--ldac-abr|--ldac-quality=standard|--codec=sbc|--codec=aac|--codec=aptX|--codec=aptX-HD|--codec=ldac",
+            custom_out,
+        )
+        self.assertNotIn("--profile=a2dp-sink", custom_out)
+
+    def test_wrapper_cleans_stale_bluealsa_custom(self):
+        txt = WRAPPER.read_text()
+        self.assertIn("killall -9 bluealsa-custom", txt)
+        self.assertNotRegex(txt, r"killall\s+-9\s+bluealsa(?![A-Za-z0-9_-])")
+
+    def test_tx_ldac_quality_file_respected(self):
+        args = ["-S", "--device=hci0", "--profile=a2dp-source", "--ldac-quality=standard", "--codec=ldac"]
+        res, _, custom_out = self.run_wrapper(args, custom_exists=True, tx_ldac_quality="high")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIsNotNone(custom_out)
+        self.assertIn("--sbc-quality=medium", custom_out)
+        self.assertIn("--ldac-quality=high", custom_out)
+        self.assertNotIn("--ldac-quality=standard", custom_out)
+
+        res2, _, custom_out2 = self.run_wrapper(args, custom_exists=True, tx_ldac_quality="mobile")
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+        self.assertIn("--ldac-quality=mobile", custom_out2)
+
+        # In RX mode (--profile=a2dp-sink), TX bt_ldac_quality and --sbc-quality=medium must not leak
+        rx_args = ["-S", "--device=hci0", "--profile=a2dp-sink", "-p", "hfp-ag"]
+        res3, _, custom_out3 = self.run_wrapper(rx_args, custom_exists=True, tx_ldac_quality="high")
+        self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertIn("--ldac-quality=standard", custom_out3)
+        self.assertNotIn("--sbc-quality=medium", custom_out3)
+
+    def test_rx_profile_isolated_and_ldac_defaults(self):
+        args = ["-S", "--device=hci0", "--profile=a2dp-sink", "-p", "hfp-ag"]
+        res, _, custom_out = self.run_wrapper(args, custom_exists=True, rx_codec="AUTO")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIsNotNone(custom_out)
+        self.assertIn("--profile=a2dp-sink", custom_out)
+        self.assertNotIn("--profile=a2dp-source", custom_out)
+        self.assertIn("--ldac-abr", custom_out)
+        self.assertIn("--ldac-quality=standard", custom_out)
+        for codec in ("sbc", "aac", "aptX", "aptX-HD", "ldac"):
+            self.assertIn(f"--codec={codec}", custom_out)
 
     def test_wrapper_is_executable(self):
         self.assertTrue(WRAPPER.is_file(), "payload/bluealsa missing")
@@ -675,7 +723,7 @@ int main(int argc, char **argv){
 
     def test_bluealsa_process_checks_include_custom(self):
         repo_ui = Path(__file__).resolve().parents[1] / "ui"
-        for fname in ("bt.c", "main.c"):
+        for fname in ("bt.c", "main.c", "modelock.c"):
             txt = (repo_ui / fname).read_text()
             for token in ("pidof bluealsa", "killall -9 bluealsa", "killall -9 diskos-avrcpd bluealsa", "killall -9 diskos-avrcpd fiio_bluetoothctl brcm_patchram_plus bluetoothd bluealsa"):
                 idx = 0

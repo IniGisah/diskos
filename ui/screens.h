@@ -193,6 +193,8 @@ void bt_info_refresh(void);
 extern const char *const BT_CODEC_LABEL[BT_CODEC_N];
 int ui_bt_codec_frame(const char *mac, char *out, int cap); /* legacy route frame */
 int ui_bt_codec_set(int value);   /* explicit Settings action only; stock saves and applies it */
+int ui_bt_rx_codec_get(void);
+int ui_bt_rx_codec_set(int value);
 void ui_bt_live_codec_observe(const char *mac, int codec_family, int rate_hz);
 void ui_bt_codec_sync_after_route(const char *mac, int choice);
 void bt_show_codec_dialog(void);

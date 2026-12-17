@@ -1609,6 +1609,10 @@ static int source_send(int mode){
             if(ipc_send_cmd("0642000C0002") < 0) return -1;
             return ipc_send_cmd("0657000C0001");           /* UAC */
         case 2:
+            if(bt_radio_on() || g_route_mac[0]){
+                ipc_send_cmd("06c0000C0000");
+                usleep(120000);
+            }
             bt_output_suspend_for_rx(g_route_mac);
             route_clear_for_source_switch();
             if(ipc_send_cmd("0818000C0000") < 0 || ipc_send_cmd("0642000C0000") < 0) return -1;

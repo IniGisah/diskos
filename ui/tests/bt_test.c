@@ -468,39 +468,98 @@ static void test_rx_reconcile_conn_truthfulness(void) {
     bt_rx_conn_info_t info;
 
     /* 1. Stale bt_state == 1 with NO sink PCM and NO ACL/BlueZ MUST stay disconnected! */
-    bt_rx_reconcile_conn("", "", "", "", 1, 0, NULL, NULL, &info);
+    bt_rx_reconcile_conn("", "", "", "", 1, 0, NULL, NULL, NULL, &info);
     assert(info.connected == 0);
     assert(info.ignored_stale_bt_state == 1);
 
     /* 2. Stale bt_state == 1 with TX /a2dpsrc/ PCM must NOT count as RX connected */
     bt_rx_reconcile_conn("/org/bluealsa/hci0/dev_11_22_33_44_55_66/a2dpsrc/sink\n",
-                         "", "", "", 1, 0, NULL, NULL, &info);
+                         "", "", "", 1, 0, NULL, NULL, NULL, &info);
     assert(info.connected == 0);
     assert(info.ignored_stale_bt_state == 1);
 
-    /* 3. Active /a2dp-sink/ PCM overrides even force_drop_active */
+    /* 3. New phone's /a2dp-sink/ PCM connects immediately even while an old MAC is dropping */
     bt_rx_reconcile_conn("/org/bluealsa/hci0/dev_aa_bb_cc_00_11_22/a2dp-sink/source\n",
-                         "", "AA:BB:CC:00:11:22", "My Pixel", 0, 1, NULL, NULL, &info);
+                         "", "AA:BB:CC:00:11:22", "My Pixel", 0, 1, "11:22:33:44:55:66", NULL, NULL, &info);
     assert(info.connected == 1);
     assert(info.has_sink_pcm == 1);
     assert(strcmp(info.mac, "AA:BB:CC:00:11:22") == 0);
     assert(strcmp(info.name, "My Pixel") == 0);
 
+    /* 3b. Lingering /a2dp-sink/ PCM for the dropped MAC MUST be suppressed during drop window */
+    bt_rx_reconcile_conn("/org/bluealsa/hci0/dev_aa_bb_cc_00_11_22/a2dp-sink/source\n",
+                         "< ACL AA:BB:CC:00:11:22 handle 11 state 1\n",
+                         "AA:BB:CC:00:11:22", "My Pixel", 0, 1, "AA:BB:CC:00:11:22", NULL, NULL, &info);
+    assert(info.connected == 0);
+
+    /* 3c. Global drop window (dropped_mac == NULL, e.g. force pairing) suppresses lingering PCM too */
+    bt_rx_reconcile_conn("/org/bluealsa/hci0/dev_aa_bb_cc_00_11_22/a2dp-sink/source\n",
+                         "", "AA:BB:CC:00:11:22", "My Pixel", 0, 1, NULL, NULL, NULL, &info);
+    assert(info.connected == 0);
+
     /* 4. ACL + BlueZ Connected (before PCM opens): connected when !force_drop_active */
     bt_rx_reconcile_conn("", "< ACL AA:BB:CC:00:11:22 handle 11 state 1\n",
-                         "aa:bb:cc:00:11:22", "iPhone", 0, 0, filter_only_phone, NULL, &info);
+                         "aa:bb:cc:00:11:22", "iPhone", 0, 0, NULL, filter_only_phone, NULL, &info);
     assert(info.connected == 1 && info.acl_active == 1 && info.bluez_connected == 1);
     assert(strcmp(info.mac, "AA:BB:CC:00:11:22") == 0);
 
     /* 5. Same ACL + BlueZ during force_drop window -> suppressed until PCM arrives */
     bt_rx_reconcile_conn("", "< ACL AA:BB:CC:00:11:22 handle 11 state 1\n",
-                         "AA:BB:CC:00:11:22", "iPhone", 1, 1, filter_only_phone, NULL, &info);
+                         "AA:BB:CC:00:11:22", "iPhone", 1, 1, "AA:BB:CC:00:11:22", filter_only_phone, NULL, &info);
     assert(info.connected == 0);
 
     /* 6. Non-audio-source ACL filtered out */
     bt_rx_reconcile_conn("", "< ACL 99:88:77:66:55:44 handle 12 state 1\n",
-                         "99:88:77:66:55:44", "Earbuds", 1, 0, filter_only_phone, NULL, &info);
+                         "99:88:77:66:55:44", "Earbuds", 1, 0, NULL, filter_only_phone, NULL, &info);
     assert(info.connected == 0);
+}
+
+static int filter_sources_not_tws(const char *mac, void *ctx) {
+    (void)ctx;
+    return strcasecmp(mac, "99:88:77:66:55:44") != 0;
+}
+
+static void test_rx_paired_extract_and_codec_map(void) {
+    const char *objs =
+        "  object path \"/org/bluez/hci0/dev_11_22_33_44_55_66\"\n"
+        "    interface \"org.bluez.Device1\"\n"
+        "      dict entry( string \"Paired\" variant boolean true )\n"
+        "      dict entry( string \"Connected\" variant boolean false )\n"
+        "      dict entry( string \"Alias\" variant string \"iPad Pro\" )\n"
+        "  object path \"/org/bluez/hci0/dev_99_88_77_66_55_44\"\n"
+        "    interface \"org.bluez.Device1\"\n"
+        "      dict entry( string \"Paired\" variant boolean true )\n"
+        "      dict entry( string \"Connected\" variant boolean false )\n"
+        "      dict entry( string \"Name\" variant string \"TWS Earbuds\" )\n"
+        "  object path \"/org/bluez/hci0/dev_77_66_55_44_33_22\"\n"
+        "    interface \"org.bluez.Device1\"\n"
+        "      dict entry( string \"Paired\" variant boolean false )\n"
+        "      dict entry( string \"Connected\" variant boolean false )\n"
+        "      dict entry( string \"Name\" variant string \"Nearby Phone\" )\n"
+        "  object path \"/org/bluez/hci0/dev_AA_BB_CC_00_11_22\"\n"
+        "    interface \"org.bluez.Device1\"\n"
+        "      dict entry( string \"Paired\" variant boolean true )\n"
+        "      dict entry( string \"Connected\" variant boolean true )\n"
+        "      dict entry( string \"Alias\" variant string \"Pixel 8\" )\n";
+    bt_rx_paired_item_t items[8];
+    int n = bt_rx_extract_paired_devices(objs, filter_sources_not_tws, NULL, items, 8);
+    assert(n == 2);
+    /* Connected phone must be sorted to index 0 */
+    assert(strcmp(items[0].mac, "AA:BB:CC:00:11:22") == 0);
+    assert(strcmp(items[0].name, "Pixel 8") == 0);
+    assert(items[0].connected == 1);
+    assert(strcmp(items[1].mac, "11:22:33:44:55:66") == 0);
+    assert(strcmp(items[1].name, "iPad Pro") == 0);
+    assert(items[1].connected == 0);
+
+    /* RX codec choice mapping round-trips */
+    assert(strcmp(bt_rx_codec_cli_name(0), "AUTO") == 0);
+    assert(strcmp(bt_rx_codec_label(0), "Auto (Best)") == 0);
+    assert(bt_rx_codec_idx_from_name("AUTO") == 0);
+    for (int i = 1; i < BT_RX_CODEC_N; i++) {
+        assert(bt_rx_codec_idx_from_name(bt_rx_codec_cli_name(i)) == i);
+    }
+    assert(bt_rx_codec_idx_from_name("unknown_codec") == 0);
 }
 
 static void test_rx_bluez_objects_avrcp_and_heal(void) {
@@ -847,6 +906,7 @@ int main(void) {
     test_rx_reconcile_conn_truthfulness();
     test_rx_bluez_objects_avrcp_and_heal();
     test_rx_large_device_adapter_and_player_discovery();
+    test_rx_paired_extract_and_codec_map();
     test_avrcp_linebuf_incremental_and_resync();
     printf("bt_test: all assertions passed\n");
     return 0;

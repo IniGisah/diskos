@@ -23,6 +23,7 @@
 #include "i18n.h"
 #include "screens.h"
 #include "modelock.h"
+#include "bt_rx_logic.h"
 #include "device_names.h"
 #include "cast_ui.h"
 #include "modes.h"
@@ -3348,6 +3349,7 @@ static lv_obj_t *s_bt_codec_dlg = NULL;
 
 typedef struct {
     int codec_idx;
+    int is_rx;
     lv_obj_t *scrim;
 } bt_codec_row_ud_t;
 static bt_codec_row_ud_t s_codec_rows[BT_CODEC_N];
@@ -3374,18 +3376,31 @@ static void bt_codec_select_cb(lv_event_t *e){
     if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     bt_codec_row_ud_t *ud = (bt_codec_row_ud_t *)lv_event_get_user_data(e);
     int idx = ud ? ud->codec_idx : -1;
+    int is_rx = ud ? ud->is_rx : (ui_get_source_mode() == 2);
     lv_obj_t *scrim = (ud && ud->scrim) ? ud->scrim : s_bt_codec_dlg;
     if(scrim){
         lv_obj_delete_async(scrim);
         s_bt_codec_dlg = NULL;
     }
-    if(idx >= 0 && idx < BT_CODEC_N){
-        if(ui_bt_codec_set(idx) == 0){
-            char toast_buf[64];
-            snprintf(toast_buf, sizeof toast_buf, "%s: %s", tr("Bluetooth Codec"), BT_CODEC_LABEL[idx]);
-            ui_toast(toast_buf);
-        } else {
-            ui_toast("Couldn't change Bluetooth codec");
+    if(is_rx){
+        if(idx >= 0 && idx < BT_RX_CODEC_N){
+            if(ui_bt_rx_codec_set(idx) == 0){
+                char toast_buf[64];
+                snprintf(toast_buf, sizeof toast_buf, "%s: %s", tr("Bluetooth Codec"), bt_rx_codec_label(idx));
+                ui_toast(toast_buf);
+            } else {
+                ui_toast("Couldn't change Bluetooth codec");
+            }
+        }
+    } else {
+        if(idx >= 0 && idx < BT_CODEC_N){
+            if(ui_bt_codec_set(idx) == 0){
+                char toast_buf[64];
+                snprintf(toast_buf, sizeof toast_buf, "%s: %s", tr("Bluetooth Codec"), BT_CODEC_LABEL[idx]);
+                ui_toast(toast_buf);
+            } else {
+                ui_toast("Couldn't change Bluetooth codec");
+            }
         }
     }
 }
@@ -3395,6 +3410,9 @@ void bt_show_codec_dialog(void){
         lv_obj_delete_async(s_bt_codec_dlg);
         s_bt_codec_dlg = NULL;
     }
+
+    int is_rx = (ui_get_source_mode() == 2);
+    int n_items = is_rx ? BT_RX_CODEC_N : BT_CODEC_N;
 
     ui_dialog_cfg_t cfg = { .width = 288, .margin = 4, .scrim = 1, .actions = 1, .fit_width = 1 };
     ui_dialog_t d = ui_dialog_create(lv_layer_top(), &cfg);
@@ -3406,13 +3424,26 @@ void bt_show_codec_dialog(void){
     lv_obj_set_style_text_font(t, TF(UI_18), 0);
     lv_obj_set_style_text_color(t, TC(TEXT_PRIMARY), 0);
 
+    if(is_rx && bt_rx_low_latency_enabled()){
+        lv_obj_t *hint = ui_dialog_label(&d, tr("Low Latency forces SBC"));
+        lv_obj_set_style_text_font(hint, TF(UI_12), 0);
+        lv_obj_set_style_text_color(hint, TC(TEXT_MUTED), 0);
+    }
+
     lv_obj_set_style_pad_row(d.content, 4, 0);
 
-    int cur_idx = cfg_get_int("bt_codec", 0);
-    if(cur_idx < 0 || cur_idx >= BT_CODEC_N) cur_idx = 0;
+    int cur_idx = 0;
+    if(is_rx){
+        cur_idx = bt_rx_low_latency_enabled() ? 5 : ui_bt_rx_codec_get();
+        if(cur_idx < 0 || cur_idx >= BT_RX_CODEC_N) cur_idx = 0;
+    } else {
+        cur_idx = cfg_get_int("bt_codec", 0);
+        if(cur_idx < 0 || cur_idx >= BT_CODEC_N) cur_idx = 0;
+    }
 
-    for(int i = 0; i < BT_CODEC_N; i++){
+    for(int i = 0; i < n_items; i++){
         s_codec_rows[i].codec_idx = i;
+        s_codec_rows[i].is_rx = is_rx;
         s_codec_rows[i].scrim = d.scrim;
 
         lv_obj_t *row = lv_button_create(d.content);
@@ -3426,12 +3457,13 @@ void bt_show_codec_dialog(void){
         ui_on(row, bt_codec_select_cb, LV_EVENT_CLICKED, &s_codec_rows[i], "bt.codec_row", UI_CORE);
 
         lv_obj_t *lbl = lv_label_create(row);
+        const char *label_txt = is_rx ? bt_rx_codec_label(i) : BT_CODEC_LABEL[i];
         char disp[64];
         if(i == cur_idx){
-            snprintf(disp, sizeof disp, "%s  %s", LV_SYMBOL_OK, BT_CODEC_LABEL[i]);
+            snprintf(disp, sizeof disp, "%s  %s", LV_SYMBOL_OK, label_txt);
             lv_obj_set_style_text_color(lbl, ui_current_accent(), 0);
         } else {
-            snprintf(disp, sizeof disp, "    %s", BT_CODEC_LABEL[i]);
+            snprintf(disp, sizeof disp, "    %s", label_txt);
             lv_obj_set_style_text_color(lbl, TC(TEXT_PRIMARY), 0);
         }
         lv_label_set_text(lbl, disp);
@@ -3833,13 +3865,14 @@ static void bt_view_tick(void){
     if(g_bt_lbl_devices) lv_obj_set_style_text_color(g_bt_lbl_devices, acc, 0);
 
     /* Update controls & idle button visibility */
+    int busy_hide_devs = (st.action == BT_RX_ACT_CONNECTING || st.action == BT_RX_ACT_CODEC_SWITCH);
     if(g_bt_ctrl_row && g_bt_btn_devices){
         if(st.connected){
             receiver_show(g_bt_ctrl_row, 1);
             receiver_show(g_bt_btn_devices, 0);
         } else {
             receiver_show(g_bt_ctrl_row, 0);
-            receiver_show(g_bt_btn_devices, st.ready);
+            receiver_show(g_bt_btn_devices, st.ready && !busy_hide_devs);
         }
     }
 
@@ -3851,7 +3884,13 @@ static void bt_view_tick(void){
             set_label_text_changed(g_bt_title, tr("Bluetooth Audio Playing"));
         } else if(st.connected){
             set_label_text_changed(g_bt_title, st.dev_name[0] ? st.dev_name : "Connected Device");
-        } else if(bt_rx_is_pairing()){
+        } else if(st.action == BT_RX_ACT_CONNECTING){
+            set_label_text_changed(g_bt_title, tr("Connecting..."));
+        } else if(st.action == BT_RX_ACT_DISCONNECTING){
+            set_label_text_changed(g_bt_title, tr("Disconnecting..."));
+        } else if(st.action == BT_RX_ACT_CODEC_SWITCH){
+            set_label_text_changed(g_bt_title, tr("Applying Codec..."));
+        } else if(st.action == BT_RX_ACT_PAIRING || bt_rx_is_pairing()){
             set_label_text_changed(g_bt_title, tr("Pairing Mode"));
         } else if(!st.ready){
             set_label_text_changed(g_bt_title, tr("Turning on Bluetooth..."));
@@ -3871,7 +3910,10 @@ static void bt_view_tick(void){
             set_label_text_changed(g_bt_sub, st.dev_name[0] ? st.dev_name : "Bluetooth Audio");
         } else if(st.connected){
             set_label_text_changed(g_bt_sub, tr("Play audio from your phone"));
-        } else if(bt_rx_is_pairing()){
+        } else if(st.action == BT_RX_ACT_CONNECTING || st.action == BT_RX_ACT_DISCONNECTING ||
+                  st.action == BT_RX_ACT_CODEC_SWITCH){
+            set_label_text_changed(g_bt_sub, st.action_target);
+        } else if(st.action == BT_RX_ACT_PAIRING || bt_rx_is_pairing()){
             char sub[128];
             const char *bname = st.local_name[0] ? st.local_name : "SNOWSKY DISC";
             snprintf(sub, sizeof sub, "%s: '%s'", tr("Pairing Mode"), bname);

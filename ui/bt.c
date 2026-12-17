@@ -14,6 +14,7 @@ extern int ui_screen_backlight_on(void);
 #include "bt_codec_observe.h"
 #include "bt_prepare.h"
 #include "bt_tx_logic.h"
+#include "bt_rx_logic.h"
 #include "musicdb.h"
 #include "modes.h"
 #include "bt_avrcp.h"
@@ -89,6 +90,9 @@ static void scan_render(void);
 static int bt_on(void);
 static void bt_codec_async_cancel(void);
 static void bt_scan_mark_connected(const char *mac, int set_bits, int clear_bits);
+static int  bt_scan_is_paired(const char *mac);
+static void bt_scan_collect_connected_other(const char *keep_mac, char *out_mac, size_t cap);
+static void scan_stop_discovery(void);
 /* ---- routing ownership ---- */
 /* Automatic routing obeys the connection coordinator. Before any explicit connection choice (startup) a connected
  * sink may be routed; afterwards only the authorized MAC may. A pending, failed, cancelled or superseded attempt
@@ -312,6 +316,8 @@ static unsigned bt_op_next_gen(void){
     return gen;
 }
 
+static int bt_proc_has_comm(const char *target);
+
 static int bt_radio_native(void){
     int found = 0;
     for(int i = 0; i < 12; i++){
@@ -325,7 +331,15 @@ static int bt_radio_native(void){
         int soft = 1; if(fscanf(f, "%d", &soft) != 1) soft = 1; fclose(f);
         if(soft != 0) return 0;   /* any bluetooth rfkill soft-blocked -> BT off */
     }
-    return found ? 1 : -1;
+    if(!found) return -1;
+    /* V2.57 keeps brcm_patchram_plus loaded and rfkill0 unblocked once initialized;
+     * real radio-on state is whether bluetoothd or a bring-up/RX transition is active. */
+    if(bt_proc_has_comm("bluetoothd") ||
+       access("/tmp/bt_enabling", F_OK) == 0 ||
+       access("/tmp/.diskos_bt_rx", F_OK) == 0){
+        return 1;
+    }
+    return 0;
 }
 int bt_radio_on(void){
     int on = bt_radio_native();
@@ -562,40 +576,25 @@ void ui_bt_codec_sync_after_route(const char *mac, int choice){
     bt_codec_sync_start(mac, choice, 1);
 }
 int ui_bt_codec_set(int value){
+    if(ui_get_source_mode() == 2){
+        /* Map TX table index (0=SBC,1=AAC,2..4=LDAC,5=aptX,6=aptX-HD) to RX choice. */
+        int rx_val = 0;
+        switch(value){
+            case 0: rx_val = 5; break;
+            case 1: rx_val = 4; break;
+            case 2:
+            case 3:
+            case 4: rx_val = 1; break;
+            case 5: rx_val = 3; break;
+            case 6: rx_val = 2; break;
+            default: return -1;
+        }
+        return ui_bt_rx_codec_set(rx_val);
+    }
     if(value < 0 || value >= BT_CODEC_N) return -1;
     cfg_set_int("bt_codec", value);
 
-    const char *codec_arg = bt_tx_codec_cli_name(value);
     bt_write_ldac_quality(value);
-
-    if(ui_get_source_mode() == 2){
-        /* BLUETOOTH RECEIVING MODE (Mode 2 / A2DP Sink):
-         * NEVER send 06b3 to mq_player here: 06b3 is transmitter-only and invokes
-         * set_out_dev_sample_array(2, ...) inside mq_player, which crashes mq_player
-         * and kills the bluetooth daemon. */
-        FILE *f = fopen("/usr/data/bt_rx_codec", "w");
-        if(f){
-            fprintf(f, "%s\n", codec_arg);
-            fclose(f);
-        }
-        char cmd[768];
-        snprintf(cmd, sizeof cmd,
-                 "( pidof bluetoothd >/dev/null 2>&1 || exit 0; "
-                 "  active=0; "
-                 "  for p in $(bluealsa-cli list-pcms 2>/dev/null); do "
-                 "    case \"$p\" in "
-                 "      *a2dpsnk*|*a2dp-sink*) active=1; bluealsa-cli codec \"$p\" %s 2>/dev/null || true ;; "
-                 "    esac; "
-                 "  done; "
-                 "  if [ \"$active\" -eq 0 ] && hciconfig hci0 2>/dev/null | grep -q RUNNING; then "
-                 "    killall -9 bluealsa bluealsa-custom 2>/dev/null; "
-                 "    sleep 0.2; "
-                 "    /opt/diskos/bin/bluealsa -S --device=hci0 --profile=a2dp-sink -p hfp-ag >/dev/null 2>&1 & "
-                 "  fi ) >/dev/null 2>&1 &",
-                 codec_arg);
-        bg_system(cmd);
-        return 0;
-    }
 
     /* BLUETOOTH TRANSMITTING / LOCAL MODE: non-blocking reconfiguration when routed. */
     const char *mac = ui_route_mac();
@@ -615,6 +614,55 @@ int ui_bt_codec_set(int value){
 
 static atomic_int s_bt_rx_ll = ATOMIC_VAR_INIT(-1);
 
+int ui_bt_rx_codec_get(void){
+    int v = cfg_get_int("bt_rx_codec", -1);
+    if(v < 0 || v >= BT_RX_CODEC_N){
+        FILE *f = fopen("/usr/data/bt_rx_codec", "r");
+        v = 0;
+        if(f){
+            char buf[48] = {0};
+            if(fgets(buf, sizeof buf, f)){
+                char *nl = strpbrk(buf, ",\r\n ");
+                if(nl) *nl = 0;
+                v = bt_rx_codec_idx_from_name(buf);
+            }
+            fclose(f);
+        }
+    }
+    return (v >= 0 && v < BT_RX_CODEC_N) ? v : 0;
+}
+
+static void bt_write_rx_ll_file(int enable){
+    FILE *f = fopen("/usr/data/bt_rx_ll", "w");
+    if(f){
+        fprintf(f, "%d\n", enable ? 1 : 0);
+        fclose(f);
+    }
+}
+
+int ui_bt_rx_codec_set(int value){
+    if(value < 0 || value >= BT_RX_CODEC_N) return -1;
+    cfg_set_int("bt_rx_codec", value);
+
+    const char *codec_arg = bt_rx_codec_cli_name(value);
+    FILE *f = fopen("/usr/data/bt_rx_codec", "w");
+    if(f){
+        fprintf(f, "%s\n", codec_arg);
+        fclose(f);
+    }
+    /* Explicitly picking a higher/specific codec other than SBC clears Low Latency
+     * override so the chosen codec can actually negotiate. */
+    if(value != 5 && bt_rx_low_latency_enabled()){
+        atomic_store(&s_bt_rx_ll, 0);
+        cfg_set_int("bt_rx_ll", 0);
+        bt_write_rx_ll_file(0);
+    }
+    if(ui_get_source_mode() == 2){
+        bt_rx_apply_codec_change(codec_arg, bt_rx_low_latency_enabled());
+    }
+    return 0;
+}
+
 int bt_rx_low_latency_enabled(void){
     int v = atomic_load(&s_bt_rx_ll);
     if(v < 0){
@@ -625,40 +673,13 @@ int bt_rx_low_latency_enabled(void){
 }
 
 void bt_rx_low_latency_apply(int enable){
-    atomic_store(&s_bt_rx_ll, enable ? 1 : 0);
-    cfg_set_int("bt_rx_ll", enable ? 1 : 0);
-    FILE *f = fopen("/usr/data/bt_rx_ll", "w");
-    if(f){
-        fprintf(f, "%d\n", enable ? 1 : 0);
-        fclose(f);
-    }
+    int en = enable ? 1 : 0;
+    atomic_store(&s_bt_rx_ll, en);
+    cfg_set_int("bt_rx_ll", en);
+    bt_write_rx_ll_file(en);
     /* Low Latency mode is RX-only (a2dp-sink); never interrupt TX audio or start bluealsa when off. */
     if(ui_get_source_mode() != 2) return;
-    if(enable){
-        bg_system("( pidof bluetoothd >/dev/null 2>&1 || exit 0; "
-                  "  active=0; "
-                  "  for p in $(bluealsa-cli list-pcms 2>/dev/null); do "
-                  "    case \"$p\" in "
-                  "      *a2dpsnk*|*a2dp-sink*) active=1; bluealsa-cli codec \"$p\" SBC >/dev/null 2>&1 || true ;; "
-                  "    esac; "
-                  "  done; "
-                  "  if [ \"$active\" -eq 0 ] && hciconfig hci0 2>/dev/null | grep -q RUNNING && pidof bluealsa bluealsa-custom >/dev/null 2>&1; then "
-                  "    killall -9 bluealsa bluealsa-custom 2>/dev/null; "
-                  "    sleep 0.2; "
-                  "    /opt/diskos/bin/bluealsa -S --device=hci0 --profile=a2dp-sink -p hfp-ag >/dev/null 2>&1 & "
-                  "  fi ) >/dev/null 2>&1 &");
-    } else {
-        bg_system("( pidof bluetoothd >/dev/null 2>&1 || exit 0; "
-                  "  active=0; "
-                  "  for p in $(bluealsa-cli list-pcms 2>/dev/null); do "
-                  "    case \"$p\" in *a2dpsnk*|*a2dp-sink*) active=1 ;; esac; "
-                  "  done; "
-                  "  if [ \"$active\" -eq 0 ] && hciconfig hci0 2>/dev/null | grep -q RUNNING && pidof bluealsa bluealsa-custom >/dev/null 2>&1; then "
-                  "    killall -9 bluealsa bluealsa-custom 2>/dev/null; "
-                  "    sleep 0.2; "
-                  "    /opt/diskos/bin/bluealsa -S --device=hci0 --profile=a2dp-sink -p hfp-ag >/dev/null 2>&1 & "
-                  "  fi ) >/dev/null 2>&1 &");
-    }
+    bt_rx_apply_codec_change(bt_rx_codec_cli_name(ui_bt_rx_codec_get()), en);
 }
 
 static int64_t bt_probe_now(void){
@@ -1069,33 +1090,44 @@ static void bt_enable(void){
     unsigned gen = bt_op_next_gen();
     int fd = open("/tmp/bt_enabling", O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
     if(fd >= 0) close(fd);
-    char cmd[4096];
+    char cmd[8192];
     int n = snprintf(cmd, sizeof cmd,
         "( ok(){ [ -e /tmp/bt_enabling ] && [ \"$(cat /tmp/.diskos_bt_op 2>/dev/null)\" = \"%u\" ]; }; "
         "  ok || exit; "
         "  [ %d -eq 1 ] && { sleep 1; ok || exit; }; "
-        "  killall -9 diskos-avrcpd fiio_bluetoothctl brcm_patchram_plus bluetoothd bluealsa bluealsa-custom bt-agent 2>/dev/null; "
-        "  sleep 0.2; ok || exit; "
-        "  hciconfig hci0 down 2>/dev/null; "
-        "  rfkill block bluetooth; sleep 0.3; ok || exit; "
-        "  rfkill unblock bluetooth; sleep 0.3; ok || exit; "
-        "  brcm_patchram_plus --enable_lpm --enable_hci --no2bytes --tosleep 200000 --baudrate 3000000 "
-        "    --patchram /lib/firmware/bt_bcm/BCM4343A1_001.002.009.1026.1055.hcd /dev/ttyS0 >/dev/null 2>&1 & "
-        "  HCI_OK=0; i=0; while [ \"$i\" -lt 24 ]; do ok || exit; "
-        "    hciconfig hci0 up 2>/dev/null; "
-        "    if hciconfig hci0 2>/dev/null | grep -q RUNNING; then HCI_OK=1; break; fi; "
-        "    sleep 0.5; i=$((i+1)); done; "
+        "  killall -9 diskos-avrcpd fiio_bluetoothctl bluetoothd bluealsa bluealsa-custom bt-agent 2>/dev/null; "
+        "  sleep 0.15; ok || exit; "
+        "  HCI_OK=0; "
+        "  if [ -e /sys/class/bluetooth/hci0 ] && pidof brcm_patchram_plus >/dev/null 2>&1; then "
+        "    rfkill unblock bluetooth 2>/dev/null; "
+        "    i=0; while [ \"$i\" -lt 10 ]; do ok || exit; "
+        "      hciconfig hci0 up 2>/dev/null; "
+        "      if hciconfig hci0 2>/dev/null | grep -q RUNNING; then HCI_OK=1; break; fi; "
+        "      sleep 0.3; i=$((i+1)); done; "
+        "  fi; "
+        "  if [ \"$HCI_OK\" -eq 0 ]; then "
+        "    killall -9 brcm_patchram_plus 2>/dev/null; "
+        "    hciconfig hci0 down 2>/dev/null; "
+        "    rfkill block bluetooth 2>/dev/null; sleep 0.25; ok || exit; "
+        "    rfkill unblock bluetooth 2>/dev/null; sleep 0.25; ok || exit; "
+        "    brcm_patchram_plus --enable_lpm --enable_hci --no2bytes --tosleep 200000 --baudrate 3000000 "
+        "      --patchram /lib/firmware/bt_bcm/BCM4343A1_001.002.009.1026.1055.hcd /dev/ttyS0 >/dev/null 2>&1 & "
+        "    i=0; while [ \"$i\" -lt 24 ]; do ok || exit; "
+        "      hciconfig hci0 up 2>/dev/null; "
+        "      if hciconfig hci0 2>/dev/null | grep -q RUNNING; then HCI_OK=1; break; fi; "
+        "      sleep 0.5; i=$((i+1)); done; "
+        "  fi; "
         "  ok || exit; "
         "  [ \"$HCI_OK\" -eq 1 ] || exit; "
         "  : > /tmp/.diskos_bt_hci_up; "
         "  READY=0; "
         "  if [ %d -eq 1 ]; then "
-        "    w=0; while [ \"$w\" -lt 30 ]; do ok || exit; "
+        "    w=0; while [ \"$w\" -lt 40 ]; do ok || exit; "
         "      if pidof bt-agent >/dev/null 2>&1 && pidof bluetoothd >/dev/null 2>&1 && "
         "         pidof bluealsa bluealsa-custom >/dev/null 2>&1 && "
         "         hciconfig hci0 2>/dev/null | grep -q RUNNING && "
-        "         dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus "
-        "           org.freedesktop.DBus.NameHasOwner string:org.bluez 2>/dev/null | grep -q 'boolean true'; then "
+        "         dbus-send --system --print-reply --reply-timeout=400 --dest=org.bluez /org/bluez/hci0 "
+        "           org.freedesktop.DBus.Properties.Get string:org.bluez.Adapter1 string:Powered 2>/dev/null | grep -q 'boolean true'; then "
         "        READY=1; break; "
         "      fi; "
         "      sleep 0.2; w=$((w+1)); done; "
@@ -1164,14 +1196,21 @@ static void bt_disable(void){
     g_bt_on_last = 0;
     g_bt_on_seen = ~0u;
     g_bt_probe_dirty = 1;
-    bt_op_next_gen();
+    unsigned gen = bt_op_next_gen();
     static const char *const tx_daemons[] = {
         "diskos-avrcpd", "bt-agent", "bluealsa", "bluealsa-custom",
-        "bluetoothd", "brcm_patchram_plus", "fiio_bluetoothctl"
+        "bluetoothd", "fiio_bluetoothctl"
     };
+    bt_signal_procs_by_names(tx_daemons, sizeof tx_daemons / sizeof tx_daemons[0], SIGTERM);
+    usleep(50000);
     kill_procs_by_names(tx_daemons, sizeof tx_daemons / sizeof tx_daemons[0]);
-    /* Synchronous rfkill block in C: zero background shell that could race a fast re-enable. */
-    bt_rfkill_set_sync(0);
+    /* V2.57 keeps brcm_patchram_plus attached and rfkill0 unblocked (g_bt_chip_preloaded=1):
+     * bring hci0 down without killing brcm_patchram_plus or blocking rfkill0. */
+    char cmd[256];
+    snprintf(cmd, sizeof cmd,
+        "[ \"$(cat /tmp/.diskos_bt_op 2>/dev/null)\" = \"%u\" ] && hciconfig hci0 down 2>/dev/null",
+        gen);
+    bg_system(cmd);
 }
 
 /* A Bluetooth MAC must be exactly AA:BB:CC:DD:EE:FF (hex + colons) before it is ever
@@ -1475,7 +1514,7 @@ static int bt_info_prop(const char *buf, const char *key, char *out, int cap){
 #define BT_INFO_MS     1500
 #define BT_JOB_MS      6000
 enum { AT_IDLE, AT_PAIR, AT_TRUST, AT_CONNECT, AT_ROUTE };   /* AT_ROUTE: error naming only */
-static struct { unsigned h; int stage; char mac[20]; uint32_t begin; } g_at;   /* the one current attempt */
+static struct { unsigned h; int stage; char mac[20]; uint32_t begin; int tried_pair; } g_at;   /* the one current attempt */
 static struct { unsigned h; int kind; char mac[20]; } g_jobs[PROC_SLOTS];                    /* each holds a facility slot */
 static struct { unsigned h; int on; char cmd[512]; uint32_t begin; } g_inf;    /* the details query */
 static void info_row(const char *key, const char *val);   /* fwd */
@@ -1666,12 +1705,30 @@ static void bt_codec_sync_start(const char *mac, int choice, int announce_fb){
 }
 
 static int bt_disconnect_job(const char *mac){      /* 0: not submitted (every facility slot is in use) */
-    char cmd[128];
-    snprintf(cmd, sizeof cmd, "bluetoothctl disconnect %s >/dev/null 2>&1", mac);
+    if(!bt_mac_valid(mac)) return 0;
+    char dmac[20];
+    for(int i = 0; i < 17; i++) dmac[i] = (mac[i] == ':') ? '_' : mac[i];
+    dmac[17] = 0;
+    char cmd[384];
+    snprintf(cmd, sizeof cmd,
+             "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.bluez "
+             "/org/bluez/hci0/dev_%s org.bluez.Device1.Disconnect >/dev/null 2>&1 || "
+             "bluetoothctl disconnect %s >/dev/null 2>&1; "
+             "if hcitool con 2>/dev/null | grep -qi '%s'; then "
+             "  hcitool dc %s >/dev/null 2>&1; sleep 0.2; "
+             "fi",
+             dmac, mac, mac, mac);
     unsigned h = proc_start(cmd, BT_JOB_MS, 16);
     if(!h) return 0;
     bt_job_add(h, JOB_DRAIN, mac);
     return 1;
+}
+static int bt_job_pending_other(const char *mac){
+    for(int i = 0; i < PROC_SLOTS; i++)
+        if(g_jobs[i].h && g_jobs[i].kind == JOB_DRAIN && g_jobs[i].mac[0] &&
+           (!mac || strcasecmp(g_jobs[i].mac, mac) != 0))
+            return 1;
+    return 0;
 }
 /* Cancel the current attempt: its child group is killed and its result drained. cleanup: also ask the daemon to drop
  * a connect that may still complete late (the killed client cannot take a Connect back). Routing permission is
@@ -1707,19 +1764,19 @@ static void bt_attempt_fail(void){
     bt_status_note_sync();
     scan_kick();                        /* re-list the current devices, no fresh discovery */
 }
-/* Each stage is "<verb> then bluetoothctl info" and passes only when info shows the property is "yes": a command's
+/* Each stage checks bluetoothctl info and passes only when the property is "yes": a command's
  * exit status alone is never trusted. Only the verified Connected of the CURRENT attempt authorizes routing. */
 static void bt_attempt_step(void){
-    static const struct { const char *verb, *prop; int ms; } S[] = {
-        {0, 0, 0}, {"pair", "Paired:", BT_PAIR_MS}, {"trust", "Trusted:", BT_TRUST_MS}, {"connect", "Connected:", BT_CONNECT_MS} };
+    static const struct { const char *prop; int ms; } S[] = {
+        {0, 0}, {"Paired:", BT_PAIR_MS}, {"Trusted:", BT_TRUST_MS}, {"Connected:", BT_CONNECT_MS} };
     if(g_at.stage == AT_IDLE) return;
-    if(g_at.stage == AT_PAIR && !g_at.h && bt_job_pending(g_at.mac)){
+    if(!g_at.h && (bt_job_pending(g_at.mac) || bt_job_pending_other(g_at.mac))){
         g_at.begin = lv_tick_get();
         return;
     }
     int left = S[g_at.stage].ms - (int)lv_tick_elaps(g_at.begin);
     if(!g_at.h){                        /* not submitted yet (or no facility slot free): retry until the stage budget ends */
-        char cmd[256];
+        char cmd[1024];
         if(left <= 0){ bt_attempt_fail(); return; }
         if(screen_current() == SCR_BT && g_list){
             if(g_scan_n > 0){
@@ -1731,16 +1788,56 @@ static void bt_attempt_step(void){
             }
         }
         bt_status_note_sync();
-        snprintf(cmd, sizeof cmd, "bluetoothctl %s %s >/dev/null 2>&1; bluetoothctl info %s 2>/dev/null",
-                 S[g_at.stage].verb, g_at.mac, g_at.mac);
+        char dmac[20];
+        for(int i = 0; i < 17; i++) dmac[i] = (g_at.mac[i] == ':') ? '_' : g_at.mac[i];
+        dmac[17] = 0;
+        if(g_at.stage == AT_PAIR){
+            snprintf(cmd, sizeof cmd,
+                "bluetoothctl pair %s >/dev/null 2>&1 || "
+                "dbus-send --system --print-reply --reply-timeout=15000 --dest=org.bluez "
+                "/org/bluez/hci0/dev_%s org.bluez.Device1.Pair >/dev/null 2>&1; "
+                "bluetoothctl info %s 2>/dev/null",
+                g_at.mac, dmac, g_at.mac);
+        } else if(g_at.stage == AT_TRUST){
+            snprintf(cmd, sizeof cmd,
+                "dbus-send --system --print-reply --reply-timeout=2000 --dest=org.bluez "
+                "/org/bluez/hci0/dev_%s org.freedesktop.DBus.Properties.Set "
+                "string:org.bluez.Device1 string:Trusted variant:boolean:true >/dev/null 2>&1 || "
+                "bluetoothctl trust %s >/dev/null 2>&1; "
+                "bluetoothctl info %s 2>/dev/null",
+                dmac, g_at.mac, g_at.mac);
+        } else {
+            snprintf(cmd, sizeof cmd,
+                "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.bluez "
+                "/org/bluez/hci0/dev_%s org.freedesktop.DBus.Properties.Set "
+                "string:org.bluez.Device1 string:Trusted variant:boolean:true >/dev/null 2>&1; "
+                "dbus-send --system --print-reply --reply-timeout=4500 --dest=org.bluez "
+                "/org/bluez/hci0/dev_%s org.bluez.Device1.Connect >/dev/null 2>&1 || "
+                "dbus-send --system --print-reply --reply-timeout=4500 --dest=org.bluez "
+                "/org/bluez/hci0/dev_%s org.bluez.Device1.ConnectProfile "
+                "string:0000110b-0000-1000-8000-00805f9b34fb >/dev/null 2>&1 || "
+                "bluetoothctl connect %s >/dev/null 2>&1; "
+                "bluetoothctl info %s 2>/dev/null",
+                dmac, dmac, dmac, g_at.mac, g_at.mac);
+        }
         g_at.h = proc_start(cmd, left, 2048);
         return;
     }
-    char out[2048], v[32];
+    char out[2048], v[32], pv[16];
     int r = proc_poll(g_at.h, out, sizeof out);
     if(!r) return;
     g_at.h = 0;
-    if(r != PROC_COMPLETE || !bt_info_prop(out, S[g_at.stage].prop, v, sizeof v) || strcmp(v, "yes")){ bt_attempt_fail(); return; }
+    if(r != PROC_COMPLETE || !bt_info_prop(out, S[g_at.stage].prop, v, sizeof v) || strcmp(v, "yes")){
+        if(g_at.stage == AT_CONNECT && !g_at.tried_pair &&
+           bt_info_prop(out, "Paired:", pv, sizeof pv) && !strcmp(pv, "no")){
+            g_at.tried_pair = 1;
+            g_at.stage = AT_PAIR;
+            g_at.begin = lv_tick_get();
+            return;
+        }
+        bt_attempt_fail();
+        return;
+    }
     if(g_at.stage < AT_CONNECT){ g_at.stage++; g_at.begin = lv_tick_get(); return; }
     char mac[20];
     snprintf(mac, sizeof mac, "%s", g_at.mac);
@@ -1909,10 +2006,29 @@ static void bt_ops_ensure(void){ if(!g_ops_timer) g_ops_timer = lv_timer_create(
 static void bt_connect(const char *mac){
     if(ui_get_source_mode() == 2) return;
     if(!bt_mac_valid(mac)){ ui_toast(tr("Bad device address")); return; }
+    scan_stop_discovery();
     bt_attempt_cancel(strcmp(g_at.mac, mac) != 0);   /* a re-tap of the same device needs no disconnect */
+    /* mq_player get_bt_dev() opens the FIRST BlueALSA PCM: disconnect any other active sink first. */
+    char other_mac[20] = {0};
+    const char *routed = ui_route_mac();
+    if(routed && routed[0] && strcasecmp(routed, mac) != 0){
+        snprintf(other_mac, sizeof other_mac, "%s", routed);
+        ui_route_analog_pause();
+    } else {
+        bt_scan_collect_connected_other(mac, other_mac, sizeof other_mac);
+    }
+    if(other_mac[0]){
+        if(!strcasecmp(other_mac, g_bt_autorouted)) g_bt_autorouted[0] = 0;
+        bt_route_revoke(other_mac);
+        bt_scan_mark_connected(other_mac, 0, 1);
+        bt_disconnect_job(other_mac);
+    }
     bt_route_own(NULL);                               /* before submission: nothing is authorized while this is pending */
     snprintf(g_at.mac, sizeof g_at.mac, "%s", mac);
-    g_at.stage = AT_PAIR; g_at.h = 0; g_at.begin = lv_tick_get();
+    int paired = bt_scan_is_paired(mac);
+    g_at.stage = paired ? AT_CONNECT : AT_PAIR;
+    g_at.tried_pair = paired ? 0 : 1;
+    g_at.h = 0; g_at.begin = lv_tick_get();
     ui_toast(tr("Connecting..."));
     if(screen_current() == SCR_BT && g_list){
         if(g_scan_n > 0) scan_render();
@@ -1951,7 +2067,15 @@ static void bt_forget(const char *mac){
  * authorizes this MAC. */
 static void bt_route_select(const char *mac){
     if(ui_get_source_mode() == 2) return;
-    if(bt_job_pending(mac)){
+    scan_stop_discovery();
+    char other_mac[20] = {0};
+    const char *routed = ui_route_mac();
+    if(routed && routed[0] && strcasecmp(routed, mac) != 0){
+        snprintf(other_mac, sizeof other_mac, "%s", routed);
+    } else {
+        bt_scan_collect_connected_other(mac, other_mac, sizeof other_mac);
+    }
+    if(bt_job_pending(mac) || other_mac[0]){
         bt_connect(mac);
         return;
     }
@@ -2173,7 +2297,6 @@ static void dev_cb(lv_event_t *e){
         ui_toast(tr("Connecting..."));
     } else {
         bt_connect(mac);
-        if(g_scan_timer){ lv_timer_del(g_scan_timer); g_scan_timer = NULL; }
     }
 }
 
@@ -2282,6 +2405,34 @@ static void bt_scan_mark_connected(const char *mac, int set_bits, int clear_bits
     for(int i = 0; i < g_scan_n; i++){
         if(!strcasecmp(g_scan_res[i].mac, mac)){
             g_scan_res[i].connected = (g_scan_res[i].connected & ~clear_bits) | set_bits;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_scan_mu);
+}
+
+static int bt_scan_is_paired(const char *mac){
+    if(!mac || !mac[0]) return 0;
+    int paired = 0;
+    pthread_mutex_lock(&g_scan_mu);
+    for(int i = 0; i < g_scan_n; i++){
+        if(!strcasecmp(g_scan_res[i].mac, mac)){
+            paired = (g_scan_res[i].connected & 2) ? 1 : 0;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_scan_mu);
+    return paired;
+}
+
+static void bt_scan_collect_connected_other(const char *keep_mac, char *out_mac, size_t cap){
+    if(!out_mac || cap == 0) return;
+    out_mac[0] = 0;
+    pthread_mutex_lock(&g_scan_mu);
+    for(int i = 0; i < g_scan_n; i++){
+        if((g_scan_res[i].connected & 1) &&
+           (!keep_mac || strcasecmp(g_scan_res[i].mac, keep_mac) != 0)){
+            snprintf(out_mac, cap, "%s", g_scan_res[i].mac);
             break;
         }
     }
@@ -2506,6 +2657,16 @@ static void scan_timer_cb(lv_timer_t *t){
     scan_kick();
     bt_status_note_sync();
 }
+static void scan_stop_discovery(void){
+    int was_scanning = (g_scan_timer != NULL);
+    if(g_scan_timer){ lv_timer_del(g_scan_timer); g_scan_timer = NULL; }
+    if(g_scan_live_timer){ lv_timer_del(g_scan_live_timer); g_scan_live_timer = NULL; }
+    rescan_spin_set(0);
+    if(was_scanning){
+        bg_system("dbus-send --system --dest=org.bluez /org/bluez/hci0 "
+                  "org.bluez.Adapter1.StopDiscovery >/dev/null 2>&1 &");
+    }
+}
 static void scan_abort(void){
     int was_scanning = (g_scan_timer != NULL);
     if(g_scan_timer){ lv_timer_del(g_scan_timer); g_scan_timer = NULL; }
@@ -2514,7 +2675,10 @@ static void scan_abort(void){
     if(g_scanwait_timer){ lv_timer_del(g_scanwait_timer); g_scanwait_timer = NULL; }
     g_scan_pending = 0;
     rescan_spin_set(0);
-    if(was_scanning) bg_system("bluetoothctl scan off >/dev/null 2>&1 &");
+    if(was_scanning){
+        bg_system("dbus-send --system --dest=org.bluez /org/bluez/hci0 "
+                  "org.bluez.Adapter1.StopDiscovery >/dev/null 2>&1; bluetoothctl scan off >/dev/null 2>&1 &");
+    }
     pthread_mutex_lock(&g_scan_mu);
     g_scan_gen++; g_scan_running = 0; g_scan_n = 0; g_scan_done = 0;
     pthread_mutex_unlock(&g_scan_mu);
@@ -2689,12 +2853,12 @@ static void bootrestore_poll_cb(lv_timer_t *t){
             snprintf(target, sizeof target, "%s", s_rx_resume_out_mac);
             s_rx_resume_out_mac[0] = 0;
             g_rx_reconnect_sent = 1;
-            char cmd[384];
+            char cmd[512];
             snprintf(cmd, sizeof cmd,
                 "( sleep 1; "
                 "  dm=$(echo \"%s\" | tr ':' '_'); "
-                "  dbus-send --system --dest=org.bluez \"/org/bluez/hci0/dev_${dm}\" org.bluez.Device1.Connect 2>/dev/null; "
-                "  sleep 1; "
+                "  dbus-send --system --print-reply --reply-timeout=4000 --dest=org.bluez \"/org/bluez/hci0/dev_${dm}\" org.bluez.Device1.Connect >/dev/null 2>&1 || "
+                "  dbus-send --system --print-reply --reply-timeout=4000 --dest=org.bluez \"/org/bluez/hci0/dev_${dm}\" org.bluez.Device1.ConnectProfile string:0000110b-0000-1000-8000-00805f9b34fb >/dev/null 2>&1 || "
                 "  bluetoothctl connect %s >/dev/null 2>&1 ) >/dev/null 2>&1 &",
                 target, target);
             bg_system(cmd);
@@ -2774,12 +2938,24 @@ void bt_output_suspend_for_rx(const char *active_route_mac){
     if(hci_warm){
         bt_rfkill_set_sync(1);
     } else {
+        /* If brcm_patchram_plus died, recover it immediately so mq_player 0657 6 does not
+         * stall in its hciconfig hci0 up loop (V2.57 sets g_bt_chip_preloaded=1 at boot). */
         static const char *const patchram_proc[] = { "brcm_patchram_plus" };
         kill_procs_by_names(patchram_proc, 1);
         bt_rfkill_set_sync(0);
-        usleep(250000);
+        usleep(200000);
         bt_rfkill_set_sync(1);
         usleep(100000);
+        bg_system(
+            "[ -e /tmp/.diskos_bt_rx ] || exit 0; "
+            "brcm_patchram_plus --enable_lpm --enable_hci --no2bytes --tosleep 200000 --baudrate 3000000 "
+            "  --patchram /lib/firmware/bt_bcm/BCM4343A1_001.002.009.1026.1055.hcd /dev/ttyS0 >/dev/null 2>&1 & "
+            "i=0; while [ \"$i\" -lt 20 ]; do "
+            "  [ -e /tmp/.diskos_bt_rx ] || exit 0; "
+            "  hciconfig hci0 up 2>/dev/null; "
+            "  hciconfig hci0 2>/dev/null | grep -q RUNNING && break; "
+            "  sleep 0.3; i=$((i+1)); "
+            "done");
     }
     s_bt_player_may_init = 1;
 }
