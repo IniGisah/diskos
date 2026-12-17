@@ -5,7 +5,7 @@ Contributions are welcome. Follow these rules for device safety and licensing.
 ## Ground rules
 
 1. **Check hardware-affecting changes on a Snowsky Disc before sharing them.** Changes to the image
-   builder, boot hook, NAND writer, SPL, or device targeting require a flash and boot on the device.
+   builder, boot hook, NAND writer (adapted from [olegantonyan/discfw](https://github.com/olegantonyan/discfw); keep its attribution), SPL, or device targeting require a flash and boot on the device.
    Include the firmware version and DRAM/NAND variant.
 2. **Never weaken the fail-closed contract.** The first-boot hook must always fall back to the stock
    UI when it cannot verify the UI against the baked manifest. The flasher must fail closed rather

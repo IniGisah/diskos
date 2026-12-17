@@ -73,4 +73,4 @@ Welcome to the diskOS documentation directory for **v1.8.0** (maintained at [Ini
 - [**UI License**](../ui/COPYING) — `mq_ui` source code (GPL-3.0-or-later).
 - [**Third-Party Notices**](../NOTICE.md) — Attribution and licensing for bundled third-party open-source components.
 - [**SPL Source & Provenance**](../SPL_SOURCE.md) — U-Boot DRAM bring-up SPL source and GPL compliance.
-- **Upstream & Community Credits** — Built upon [b0hemia/diskos](https://github.com/b0hemia/diskos) (GPL-3.0-or-later), with SGM41513/CW2217 register documentation, AutoEQ import concepts, wireless coexistence, and exFAT scanning optimizations credited to [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later).
+- **Upstream & Community Credits** — Built upon [b0hemia/diskos](https://github.com/b0hemia/diskos) (GPL-3.0-or-later), with the mask-ROM NAND flasher writer (`flash/writer/`), SGM41513/CW2217 register documentation, AutoEQ import concepts, and exFAT scanning ideas credited to [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later).

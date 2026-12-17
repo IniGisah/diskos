@@ -164,7 +164,7 @@ The installer keeps the stock `mq_player` audio engine; only the UI is replaced.
 The "something" theme is an independent design; it is not affiliated with or endorsed by Nothing Technology Limited.
 
 Bundled components retain their own licences, including LGPL-2.1-or-later for libplist.
-SGM41513/CW2217 I2C charger/fuel-gauge register research, AutoEQ parsing conventions, and wireless/exFAT optimization ideas in `charger_i2c.c`, `autoeq.c`, `wifi.c`, `bt.c`, and `scanner.c` incorporate work from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later).
+SGM41513/CW2217 I2C charger/fuel-gauge register research, AutoEQ parsing conventions, and exFAT scanning ideas in `charger_i2c.c`, `autoeq.c`, and `scanner.c` incorporate work from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later).
 See [the complete component index](../NOTICE.md) and [licence texts](../licenses/README.md).
 
 ## Contributing

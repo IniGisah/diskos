@@ -447,6 +447,10 @@ Use it only for short sessions on a trusted network and turn it off when finishe
 
 </details>
 
+## Flasher credit
+
+The on-device NAND writer (`flash/writer/`) and its host protocol are adapted from the flasher of [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later) and modified for diskOS. See [NOTICE.md](../NOTICE.md).
+
 ## Error codes
 
 <details>

@@ -1,7 +1,7 @@
 # Stage-1 SPL - corresponding source & build (GPL-2.0)
 
 The installer's USB stage-1 loader (`flash/disc_spl_lpddr3.bin`) that brings up DRAM before
-the on-device NAND writer runs is **built from GPL source** - no vendor/USBCloner binary is
+the on-device NAND writer (adapted from [olegantonyan/discfw](https://github.com/olegantonyan/discfw)'s `flasher-app/writer/`, GPL-3.0-or-later; see `NOTICE.md`) runs is **built from GPL source** - no vendor/USBCloner binary is
 redistributed - **plus a small DDR parameter block (about 332 bytes of board information and DRAM register
 settings) captured from the device's factory configuration**; see "DDR parameter block" below
 for its vendor-origin provenance. This file is the GPL-2.0 "corresponding source" pointer + build recipe.

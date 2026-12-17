@@ -6,7 +6,7 @@ Entries follow the Keep a Changelog format, with Added, Changed, and Fixed categ
 
 ## [1.8.0] - 2026-12-16
 
-Feature release adding hardware SGM41513/CW2217 battery charge control and live mA telemetry, AutoEQ `.txt` import with per-device Bluetooth and per-jack wired EQ profiles, 3.5mm/4.4mm jack detection, manual internet NTP clock sync, idle power optimizations for Wi-Fi/BT/exFAT scanning, and updated hardware/RE documentation. Incorporates hardware register research, AutoEQ parsing conventions, and wireless/filesystem optimization ideas from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later), verified against live V2.57 hardware.
+Feature release adding hardware SGM41513/CW2217 battery charge control and live mA telemetry, AutoEQ `.txt` import with per-device Bluetooth and per-jack wired EQ profiles, 3.5mm/4.4mm jack detection, manual internet NTP clock sync, idle power optimizations for Wi-Fi/BT/exFAT scanning, and updated hardware/RE documentation. Incorporates SGM41513/CW2217 register research, AutoEQ parsing conventions, and exFAT `d_type` scanning ideas from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later), verified against live V2.57 hardware. The mask-ROM NAND flasher writer (`flash/writer/`) is adapted from discfw's `flasher-app/writer/`; see `NOTICE.md`.
 
 ### Added
 

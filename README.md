@@ -40,8 +40,8 @@ This fork builds upon upstream [b0hemia/diskos v1.2.3](https://github.com/b0hemi
 - **SGM41513 & CW2217 Hardware Battery Control**: Direct I2C charger limit control (`60%` / `80%` / `85%` / `90%` / `95%` / `Off` with 5% hysteresis, **Charge to 100% Once**, charge current limit, and battery temperature cutoff on `i2c-2` `0x1a`) plus CW2217 (`i2c-2` `0x64`) live signed `mA` telemetry in Battery Usage History and Device Info.
 - **AutoEQ Importer & Per-Device / Per-Jack EQ**: Imports ParametricEQ/FixedBandEQ `.txt` files from `/tmp/sdcard/EQ` into custom PEQ slots (with a shelf-filter Skip / Approximate / Cancel prompt), persists custom slot names, and automatically switches presets across Bluetooth device MACs and wired headphone jacks (`3.5mm` / `4.4mm`).
 - **3.5mm & 4.4mm Jack Detection**: Polls verified kernel `/dev/gpio` (`pb20`) and `/dev/jz_adc_aux_2` alongside `mq_player`, showing a live `3.5` / `4.4` indicator on the Home status bar and `Audio Jack` in Device Info.
-- **Manual NTP Clock Sync & Wireless/Scan Optimizations**: Non-blocking **Sync Time Now** under **Settings > Device > Language and clock**, unset-clock resilience in Battery Usage History, Bluetooth TX `pscan`-only + BR/EDR inquiry filtering, Broadcom `wl mpc 1` / `wl PM 2` coexistence, and exFAT `d_type` fast scanning.
-- **Community Attribution**: Incorporates hardware register research, AutoEQ parsing conventions, and power/wireless optimization ideas from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later), verified against live V2.57 hardware.
+- **Manual NTP Clock Sync & Wireless/Scan Optimizations**: Non-blocking **Sync Time Now** under **Settings > Device > Language and clock**, unset-clock resilience in Battery Usage History, Bluetooth TX `pscan`-only + BR/EDR inquiry filtering, Broadcom `wl mpc 1` / `wl PM 2` power settings, and exFAT `d_type` fast scanning.
+- **Community Attribution**: Incorporates SGM41513/CW2217 register research, AutoEQ parsing conventions, and exFAT `d_type` scanning ideas from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later), verified against live V2.57 hardware. The mask-ROM NAND flasher is built on discfw's writer (see [Credits](#credits--acknowledgments)). The Wi-Fi/Bluetooth power tuning is diskOS's own and is not attributed to discfw.
 
 ### Track Artwork & Selection Ergonomics (v1.6-custom / v1.7-custom)
 - **Album Art Thumbnails**: Renders 36×36 thumbnail tiles for tracks across Library Songs, Folder Browser, Playlist View, Search results, and Up Next lists. Fully integrated with upstream's `rowpool` virtualization for smooth 60 FPS scrolling without heap allocation.
@@ -296,7 +296,7 @@ bash vendor/setup-macos.sh
 
 If a flash operation is interrupted or reports an error:
 
-1. **Do not panic**: The Ingenic mask-ROM bootloader lives in read-only on-chip ROM. It cannot be erased, overwritten, or bricked by a software flash.
+1. **Do not panic**: The Ingenic mask-ROM bootloader lives in read-only on-chip ROM. It cannot be erased or overwritten by a software flash, which is why a bad flash is normally recoverable by re-flashing. Recovery is not guaranteed on every unit or failure mode.
 2. **Do not interrupt during write**: If a flash step times out or is interrupted on the host, unplug USB, hold **Power** for ~6 seconds to turn the Disc off, then hold **Volume Down** and reconnect USB to return to mask-ROM mode and retry (the v7 stepwise writer does not run unattended for 25 minutes).
 3. **Power cycle into recovery**: Turn off the Disc (hold Power for 10 seconds), hold **Volume Down**, and reconnect USB.
 4. **Restore stock firmware**:
@@ -331,7 +331,7 @@ Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
 ## Credits & Acknowledgments
 
 - **[b0hemia/diskos](https://github.com/b0hemia/diskos)** — Upstream diskOS project (GPL-3.0-or-later) providing the installer, LVGL 9 UI architecture, Beam/AirPlay, themes, and recovery safety architecture.
-- **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** — Open-source Snowsky Disc firmware project (GPL-3.0-or-later), credited for SGM41513/CW2217 I2C register findings, AutoEQ `.txt` import and per-device EQ concepts, Broadcom Wi-Fi/BT power and coexistence tuning (`wl mpc 1` / `wl PM 2` / `pscan`), exFAT `d_type` library scanning optimization, hardware cross-references verified on live V2.57 hardware, and the v7 `kseg0` stepwise SPI-NAND flasher & multi-chip support architecture.
+- **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** — Open-source Snowsky Disc firmware project (GPL-3.0-or-later), the basis of diskOS's NAND flasher: the v7 stepwise `kseg0` SPI-NAND flasher writer (`flash/writer/`) and its 21-chip table, host protocol and NAND simulator, adapted from discfw's `flasher-app/writer/` and modified for diskOS. Also credited for SGM41513/CW2217 I2C register findings, AutoEQ `.txt` import and per-device EQ concepts, and exFAT `d_type` library scanning, cross-checked on live V2.57 hardware. diskOS changes to the flasher include the base-gate/`CMD_GATE` and power-on protection checks, the `F1xx`/`F2xx` error codes, and a Python host implementation (`diskos_installer/basegate.py`) in place of discfw's Rust flasher.
 
 ## License and Support
 

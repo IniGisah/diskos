@@ -7,7 +7,7 @@
 
 diskOS **v1.8.0** brings hardware battery-preservation controls and live fuel-gauge telemetry, an AutoEQ `.txt` importer with per-device Bluetooth and per-jack wired EQ memory, live 3.5 mm / 4.4 mm headphone jack detection, manual internet NTP clock synchronization, wireless/scanner power optimizations, and updated hardware/reverse-engineering documentation verified directly on stock V2.57 hardware.
 
-Many hardware register findings, AutoEQ parsing conventions, and wireless/filesystem optimization ideas in this release were inspired by and cross-checked with **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** (GPL-3.0-or-later).
+SGM41513/CW2217 register findings, AutoEQ parsing conventions, and exFAT scanning ideas in this release were inspired by and cross-checked with **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** (GPL-3.0-or-later). diskOS's NAND flasher writer (`flash/writer/`) is likewise adapted from discfw's `flasher-app/writer/`. The Wi-Fi/Bluetooth power tuning is diskOS's own.
 
 ---
 
@@ -91,4 +91,4 @@ Use the desktop **diskOS Installer** (Linux / macOS / Windows) with your officia
 ## Credits & Acknowledgments
 
 - **[b0hemia/diskos](https://github.com/b0hemia/diskos)** — Upstream diskOS project (GPL-3.0-or-later).
-- **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** — Open-source Snowsky Disc firmware project (GPL-3.0-or-later), credited for SGM41513/CW2217 I2C register findings, AutoEQ `.txt` import and per-device EQ concepts, Broadcom Wi-Fi/BT coexistence tuning (`wl mpc 1` / `wl PM 2` / `pscan`), exFAT `d_type` scan optimization, and hardware cross-references.
+- **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** — Open-source Snowsky Disc firmware project (GPL-3.0-or-later), credited as the basis of the v7 `kseg0` SPI-NAND flasher writer (`flash/writer/`, adapted from `flasher-app/writer/`) and for SGM41513/CW2217 I2C register findings, AutoEQ `.txt` import and per-device EQ concepts, exFAT `d_type` scan optimization, and hardware cross-references.
