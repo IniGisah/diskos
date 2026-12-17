@@ -1592,6 +1592,7 @@ static int source_send(int mode){
     if(v != 209 && v != 228 && v != 240 && v != 257) return -1;
     route_loss_invalidate_seek();
     if(mode == 4){
+        debug_serial_suspend_for_usb();
         if(ipc_send_cmd("0666000C0003") < 0) return -1;
         if(ipc_send_cmd("0642000C0005") < 0) return -1;
         return ipc_send_cmd("0657000C0008");
@@ -1604,6 +1605,7 @@ static int source_send(int mode){
             if(ipc_send_cmd("0642000C0000") < 0) return -1;
             return ipc_send_cmd("0657000C0008");           /* LOCALPLAYER */
         case 1:
+            debug_serial_suspend_for_usb();
             route_clear_for_source_switch();
             usleep(100000);                              /* V209/V228/V240/V257 stock sequence */
             if(ipc_send_cmd("0642000C0002") < 0) return -1;
@@ -1618,6 +1620,7 @@ static int source_send(int mode){
             if(ipc_send_cmd("0818000C0000") < 0 || ipc_send_cmd("0642000C0000") < 0) return -1;
             return ipc_send_cmd("0657000C0006");
         case 3:
+            debug_serial_suspend_for_usb();
             route_clear_for_source_switch();
             if(ipc_send_cmd("0642000C0001") < 0) return -1;
             return ipc_send_cmd("0657000C0008");

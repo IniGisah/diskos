@@ -170,6 +170,7 @@ int  wifi_power_pending(void); /* a start from wifi_power_set is still waiting f
 void lastfm_open(void);                   /* Settings -> Last.fm (SCR_LASTFM) */
 void debug_open(void);                     /* Settings -> Device -> Debug Mode (SCR_DEBUG) */
 void debug_create(lv_obj_t *root);
+void debug_serial_suspend_for_usb(void);   /* yield dev-mode serial gadget before USB DAC / USB Storage */
 void lastfm_create(lv_obj_t *parent);
 void wifi_init_intent(void);   /* seed wifi_on intent from stock WIFI_STATUS (first run only) */
 void wifi_supervise(void);     /* keepalive: (re)start supplicant if Wi-Fi should be on but isn't */

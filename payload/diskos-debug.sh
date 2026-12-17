@@ -14,12 +14,14 @@
 #   diskos-debug.sh serial-off                   # stop the serial shell
 #   diskos-debug.sh status                       # print: SSH=on/off SERIAL=on/off
 
-SELF=/usr/data/sshd
+SELF="${DISKOS_DEBUG_SELF:-/usr/data/sshd}"
 DB="$SELF/dropbearmulti"
 KEYS="$SELF/keys"
 SHADOW="$SELF/shadow"          # our private shadow, bind-mounted over /etc/shadow while SSH is on
 SERIALPID="$SELF/serial.pid"   # pid of the single ttyGS0 shell supervisor
 BUNDLED=/usr/project/dropbearmulti   # read-only rootfs copy shipped in the image
+SERIAL_HELPER="${DISKOS_SERIAL_HELPER:-/etc/init.d/S99usbserial}"
+TTY_DEV="${DISKOS_TTY_DEV:-/dev/ttyGS0}"
 
 # FAIL-CLOSED test for the private shadow overlay. Returns 0 (present) if it is bind-mounted over
 # /etc/shadow OR if we cannot tell (/proc/mounts unreadable); returns 1 (absent) ONLY when a readable
@@ -134,14 +136,18 @@ serial_alive() {
 }
 
 serial_on() {
-    [ -c /dev/ttyGS0 ] || { echo "no ttyGS0"; return 1; }
+    if [ -x "$SERIAL_HELPER" ] && [ ! -e "$TTY_DEV" ]; then
+        "$SERIAL_HELPER" gadget-on >/dev/null 2>&1 || { echo "err: serial gadget unavailable"; return 1; }
+    fi
+    [ -c "$TTY_DEV" ] || { echo "no ttyGS0"; return 1; }
     # Exactly ONE supervisor owns ttyGS0. A plain `fuser` guard is NOT enough: between shell respawns
     # the supervisor sleeps 1s without holding the tty, so a repeated serial-on (e.g. S99's loop) would
     # see no owner and start a SECOND supervisor = the two-shell wedge. Guard on the SUPERVISOR pid
     # (which stays alive across that gap, validated as really ours) via a pidfile instead.
     if serial_alive; then echo on; return 0; fi
+    mkdir -p "$SELF" 2>/dev/null || true
     rm -f "$SERIALPID" 2>/dev/null   # stale/reused pid - clear it so a real supervisor can start
-    setsid sh -c 'echo $$ > '"$SERIALPID"'; while true; do /bin/sh </dev/ttyGS0 >/dev/ttyGS0 2>&1; sleep 1; done' </dev/null >/dev/null 2>&1 &
+    setsid sh -c 'echo $$ > '"$SERIALPID"'; while true; do /bin/sh <'"$TTY_DEV"' >'"$TTY_DEV"' 2>&1; sleep 1; done' </dev/null >/dev/null 2>&1 &
     # Confirm the supervisor actually came up (setsid/fork/pidfile-write can all fail) before claiming
     # success - otherwise the caller would show "serial on" with no shell behind it. Bounded to ~2s
     # (portable whole-second sleep) so it stays well under the UI's serial-on timeout.
@@ -155,7 +161,12 @@ serial_off() {
     # Only signal the pidfile's process if it is verifiably OUR supervisor (never a reused PID).
     if serial_alive; then kill "$(cat "$SERIALPID" 2>/dev/null)" 2>/dev/null; fi
     rm -f "$SERIALPID" 2>/dev/null
-    fuser -k /dev/ttyGS0 2>/dev/null
+    fuser -k "$TTY_DEV" 2>/dev/null || true
+    if [ -x "$SERIAL_HELPER" ]; then
+        sleep 0.2 2>/dev/null || true
+        fuser -k -9 "$TTY_DEV" 2>/dev/null || true
+        "$SERIAL_HELPER" gadget-off >/dev/null 2>&1 || true
+    fi
     echo off
 }
 

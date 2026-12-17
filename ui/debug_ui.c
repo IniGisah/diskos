@@ -79,6 +79,46 @@ static int ssh_running(void){
     return found;
 }
 
+/* Same verification rule as diskos-debug.sh serial_alive(): pidfile PID exists and cmdline has ttyGS0. */
+static int serial_running(void){
+    FILE *pf = fopen("/usr/data/sshd/serial.pid", "r");
+    if(!pf) return 0;
+    char spid[32] = "";
+    if(!fgets(spid, sizeof spid, pf)){ fclose(pf); return 0; }
+    fclose(pf);
+    long pid = strtol(spid, NULL, 10);
+    if(pid <= 1) return 0;
+    char cp[64];
+    snprintf(cp, sizeof cp, "/proc/%ld/cmdline", pid);
+    FILE *cf = fopen(cp, "r");
+    if(!cf) return 0;
+    char cmd[256];
+    size_t n = fread(cmd, 1, sizeof cmd - 1, cf);
+    fclose(cf);
+    for(size_t i = 0; i < n; i++) if(cmd[i] == '\0') cmd[i] = ' ';
+    cmd[n] = 0;
+    return strstr(cmd, "ttyGS0") != NULL;
+}
+
+static int dev_serial_capable(void){
+    return access("/etc/init.d/S99usbserial", X_OK) == 0;
+}
+
+static int usb_mode_active(void){
+    int m = ui_get_source_mode();
+    return m == 1 || m == 3 || m == 4;
+}
+
+void debug_serial_suspend_for_usb(void){
+    if(access("/sys/kernel/config/usb_gadget/serial_demo", F_OK) != 0 &&
+       access("/tmp/.diskos_serial_enable", F_OK) != 0 &&
+       !serial_running()){
+        return;
+    }
+    char *a[] = { DBG, "serial-off", NULL };
+    ui_run_bounded(a, 4000);
+}
+
 /* Is our private shadow overlay currently bind-mounted over /etc/shadow? SSH is only truly OFF when
  * BOTH dropbear is gone AND this overlay is dropped - otherwise a blocked/killed ssh-off could leave
  * the overlay mounted, and reporting OFF would be a lie (and re-enable logic could misbehave). */
@@ -110,10 +150,15 @@ static void refresh(void){
         else                       snprintf(b, sizeof b, "SSH: connect to WiFi first");
         lv_label_set_text(g_ssh, b);
         snprintf(b, sizeof b, "Password:  %s", g_pwtext);       lv_label_set_text(g_pw, b);
-        /* Only claim serial when the USB gadget actually exists (dev builds); public builds have no
-         * ttyGS0, so don't advertise a serial shell that can't be reached. */
-        if(access("/dev/ttyGS0", F_OK) == 0) lv_label_set_text(g_serial, "Serial: USB-C (/dev/ttyACM0)");
-        else                                 lv_label_set_text(g_serial, "Serial: not available (SSH only)");
+        if(access("/dev/ttyGS0", F_OK) == 0 && serial_running()){
+            lv_label_set_text(g_serial, "Serial: USB-C (/dev/ttyACM0)");
+        } else if(dev_serial_capable() && usb_mode_active()){
+            lv_label_set_text(g_serial, "Serial: paused (USB mode active)");
+        } else if(dev_serial_capable()){
+            lv_label_set_text(g_serial, "Serial: inactive");
+        } else {
+            lv_label_set_text(g_serial, "Serial: not available (SSH only)");
+        }
         lv_label_set_text(g_warn, "This gives ROOT access to the device. Turn it OFF when finished.");
         lv_label_set_text(g_btnlbl, "Disable Debug");
         lv_obj_remove_flag(g_pw, LV_OBJ_FLAG_HIDDEN);
@@ -122,7 +167,9 @@ static void refresh(void){
         lv_label_set_text(g_ssh, "Debug access is OFF");
         lv_obj_add_flag(g_pw, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_flag(g_serial, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(g_warn, "Enables SSH over Wi-Fi with a fresh random password.");
+        lv_label_set_text(g_warn, dev_serial_capable()
+            ? "Enables SSH over Wi-Fi and USB-C serial console."
+            : "Enables SSH over Wi-Fi with a fresh random password.");
         lv_label_set_text(g_btnlbl, "Enable Debug");
     }
 }
@@ -137,18 +184,21 @@ static void enable_dbg(void){
     if(!h || h[0] != '$'){ lv_label_set_text(g_warn, "Could not hash password - NOT enabled."); return; }
     strncpy(g_pwtext, pw, sizeof g_pwtext - 1); g_pwtext[sizeof g_pwtext - 1] = 0;
     char *a1[] = { DBG, "ssh-on", h, NULL };     ui_run_bounded(a1, 12000);
-    char *a2[] = { DBG, "serial-on", NULL };     ui_run_bounded(a2, 5000);
-    /* Trust the REAL state, not the (best-effort) return: only claim a working session (ON + password)
-     * if dropbear actually came up. If it failed to start but the shadow overlay is still mounted (its
-     * cleanup unmount failed, or we were killed mid-enable), that is NOT a clean OFF - show ON with no
-     * password so the user can Disable to fully tear the overlay down. Only a confirmed
-     * daemon-absent AND overlay-absent state reads as OFF. */
-    if(ssh_running()){ pw_store(); g_on = 1; }
-    else if(overlay_mounted()){ memset(g_pwtext, 0, sizeof g_pwtext); g_on = 1; }
+    if(!usb_mode_active()){
+        char *a2[] = { DBG, "serial-on", NULL };
+        ui_run_bounded(a2, 6000);
+    }
+    int ssh_ok = ssh_running();
+    int ov_ok = overlay_mounted();
+    int ser_ok = serial_running();
+    if(ssh_ok){ pw_store(); g_on = 1; }
+    else if(ov_ok || ser_ok){ memset(g_pwtext, 0, sizeof g_pwtext); g_on = 1; }
     else { memset(g_pwtext, 0, sizeof g_pwtext); g_on = 0; }
     refresh();
-    if(g_on && !g_pwtext[0])
+    if(g_on && !ssh_ok && ov_ok)
         lv_label_set_text(g_warn, "SSH did not start cleanly - press Disable to reset, then try again.");
+    else if(!ssh_ok && ser_ok)
+        lv_label_set_text(g_warn, "Serial active; SSH unavailable until Wi-Fi is connected.");
     else if(!g_on)
         lv_label_set_text(g_warn, "Could not start SSH - check WiFi and try again.");
 }
@@ -159,23 +209,19 @@ static void disable_dbg(void){
      * false while the shadow overlay is still mounted, and we'd wrongly report OFF. */
     char *a1[] = { DBG, "ssh-off", NULL };     ui_run_bounded(a1, 12000);
     char *a2[] = { DBG, "serial-off", NULL };  ui_run_bounded(a2, 5000);
-    /* Verify it actually stopped: report OFF only if dropbear is really down AND the shadow overlay is
-     * really dropped. A blocked/killed ssh-off could leave the overlay mounted with no daemon; claiming
-     * OFF then would be false (and stock shadow must never be silently re-exposed). Require BOTH. */
-    if(!ssh_running() && !overlay_mounted()){ unlink(PWFILE); memset(g_pwtext, 0, sizeof g_pwtext); g_on = 0; }
+    /* Verify it actually stopped: report OFF only if dropbear, shadow overlay, and serial are down. */
+    if(!ssh_running() && !overlay_mounted() && !serial_running()){ unlink(PWFILE); memset(g_pwtext, 0, sizeof g_pwtext); g_on = 0; }
     else g_on = 1;
     refresh();
-    if(g_on) lv_label_set_text(g_warn, "SSH did not fully stop - still ON. Try Disable again.");
+    if(g_on) lv_label_set_text(g_warn, "Debug access did not fully stop - still ON. Try Disable again.");
 }
 
 static void btn_cb(lv_event_t *e){ (void)e; if(g_on) disable_dbg(); else enable_dbg(); }
 
-/* On open, reflect the REAL state (dropbear running?) + reload the persisted password, so a restart
- * or a re-open never offers "Enable" while SSH is live (which would rotate the password needlessly). */
+/* On open, reflect the REAL state (dropbear or serial running?) + reload the persisted password, so a restart
+ * or a re-open never offers "Enable" while debug access is live. */
 void debug_open(void){
-    /* ON if dropbear is up OR the overlay is still mounted (a partial/stuck state must not read as OFF,
-     * so the user can Disable again to fully tear it down). */
-    g_on = ssh_running() || overlay_mounted();
+    g_on = ssh_running() || overlay_mounted() || serial_running();
     if(g_on) pw_load(); else g_pwtext[0] = 0;
     refresh();
     screen_show(SCR_DEBUG);

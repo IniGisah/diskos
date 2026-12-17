@@ -1,20 +1,47 @@
 #!/bin/sh
-# diskOS dev/recovery: USB CDC-ACM serial console on the device USB-C port.
-# Host enumerates 0525:a4a7 -> /dev/ttyACM0 -> root shell (raw, no login).
+# diskOS dev/recovery: on-demand USB CDC-ACM serial console on the USB-C port.
+# Host enumerates 0525:a4a7 -> /dev/ttyACM0 -> root shell (when Debug Mode is enabled).
 #
-# Robust against the failure that killed the previous attempt: the stock
-# serial_config.sh binds the UDC exactly once and never retries, so a UDC that
-# registers (or a host that plugs in) a moment later was missed. This runs a
-# persistent supervisor: (re)bind whenever a UDC is present, keep a shell alive
-# on ttyGS0. All steps best-effort + logged to a persistent (rw) partition.
+# At boot (`start`), stays in standby with configfs/UDC completely free so USB DAC
+# and USB Storage work identically to public builds. When Debug Mode is enabled in
+# Settings, `diskos-debug.sh serial-on` invokes `S99usbserial gadget-on`, which
+# mounts configfs, binds `serial_demo` to the UDC, and runs a supervisor while enabled.
+# Disabling Debug Mode or entering a USB mode tears `serial_demo` cleanly back down.
 
-LOG=/usr/data/fiio/usbserial.log
-G=/sys/kernel/config/usb_gadget/serial_demo
+LOG="${DISKOS_SERIAL_LOG:-/usr/data/fiio/usbserial.log}"
+CONFIGFS="${DISKOS_CONFIGFS:-/sys/kernel/config}"
+UDC_DIR="${DISKOS_UDC_DIR:-/sys/class/udc}"
+TTY_DEV="${DISKOS_TTY_DEV:-/dev/ttyGS0}"
+FLAG="${DISKOS_SERIAL_FLAG:-/tmp/.diskos_serial_enable}"
+SUPPID="${DISKOS_SERIAL_SUPPID:-/tmp/.diskos_serial_sup.pid}"
+G="$CONFIGFS/usb_gadget/serial_demo"
 
 log() { echo "$(date 2>/dev/null) $*" >> "$LOG" 2>/dev/null; }
 
+other_usb_gadget_active() {
+	[ -d "$CONFIGFS/usb_gadget/uac_demo" ] || [ -d "$CONFIGFS/usb_gadget/storage_demo" ]
+}
+
+sup_alive() {
+	[ -f "$SUPPID" ] || return 1
+	_sp=$(cat "$SUPPID" 2>/dev/null)
+	[ -n "$_sp" ] || return 1
+	kill -0 "$_sp" 2>/dev/null || return 1
+	tr '\0' ' ' < "/proc/$_sp/cmdline" 2>/dev/null | grep -q 'S99usbserial'
+}
+
+stop_supervisor() {
+	if sup_alive; then
+		_sp=$(cat "$SUPPID" 2>/dev/null)
+		kill "$_sp" 2>/dev/null || true
+	fi
+	rm -f "$SUPPID" 2>/dev/null || true
+}
+
 build_gadget() {
-	[ -d /sys/kernel/config/usb_gadget ] || mount -t configfs none /sys/kernel/config 2>/dev/null
+	if [ ! -d "$CONFIGFS/usb_gadget" ]; then
+		[ -z "${DISKOS_CONFIGFS:-}" ] && mount -t configfs none "$CONFIGFS" 2>/dev/null
+	fi
 	[ -d "$G" ] && return 0
 	mkdir -p "$G" || return 1
 	echo 0x0525 > "$G/idVendor"
@@ -42,6 +69,7 @@ build_gadget() {
 # the unambiguous "device" token is written -- never anything that could select
 # host mode and break enumeration.
 force_device_mode() {
+	[ -n "${DISKOS_CONFIGFS:-}" ] && return 0
 	for f in /sys/devices/platform/*otg*/dwc2_mode \
 	         /sys/devices/platform/*otg*/dwc2_force_dr_mode \
 	         /sys/devices/platform/*/13500000.otg/dwc2_mode; do
@@ -53,36 +81,102 @@ force_device_mode() {
 bound() { [ -n "$(cat "$G/UDC" 2>/dev/null)" ]; }
 
 bind_when_ready() {
-	udc=$(ls /sys/class/udc/ 2>/dev/null | head -n1)
+	udc=$(ls "$UDC_DIR/" 2>/dev/null | head -n1)
 	[ -n "$udc" ] || return 1
-	echo "$udc" > "$G/UDC" 2>/dev/null && { log "bound UDC=$udc"; return 0; }
+	printf '%s\n' "$udc" > "$G/UDC" 2>/dev/null && { log "bound UDC=$udc"; return 0; }
 	return 1
 }
 
-# Delegate the ttyGS0 shell to diskos-debug (the SINGLE owner - fuser-guarded + self-respawning).
-# Two independent shell respawners on one tty is the classic "answers once then goes silent" wedge,
-# so this script no longer binds its own shell; it only builds the gadget and asks diskos-debug to
-# attach the one shell. Idempotent: serial-on is a no-op if a shell already owns ttyGS0.
-DEBUG=/usr/project/diskos-debug.sh
-ensure_shell() {
-	[ -c /dev/ttyGS0 ] || return 0
-	[ -x "$DEBUG" ] && "$DEBUG" serial-on >/dev/null 2>&1
+teardown_gadget() {
+	if [ -d "$G" ]; then
+		if [ -e "$G/UDC" ]; then
+			printf '' > "$G/UDC" 2>/dev/null || true
+		fi
+		rm -f "$G/configs/c.1/acm.0" 2>/dev/null || true
+		rmdir "$G/functions/acm.0" 2>/dev/null || true
+		rmdir "$G/configs/c.1/strings/0x409" 2>/dev/null || true
+		rmdir "$G/configs/c.1" 2>/dev/null || true
+		rmdir "$G/strings/0x409" 2>/dev/null || true
+		rmdir "$G" 2>/dev/null || true
+		if [ -d "$G" ] && [ -n "${DISKOS_CONFIGFS:-}" ]; then
+			rm -rf "$G" 2>/dev/null || true
+		fi
+		if [ -d "$G" ]; then
+			sleep 1
+			rm -f "$G/configs/c.1/acm.0" 2>/dev/null || true
+			rmdir "$G/functions/acm.0" 2>/dev/null || true
+			rmdir "$G/configs/c.1/strings/0x409" 2>/dev/null || true
+			rmdir "$G/configs/c.1" 2>/dev/null || true
+			rmdir "$G/strings/0x409" 2>/dev/null || true
+			rmdir "$G" 2>/dev/null || true
+		fi
+		log "gadget torn down"
+	fi
+	if [ -z "${DISKOS_CONFIGFS:-}" ] && ! other_usb_gadget_active && \
+	   [ -z "$(ls -A "$CONFIGFS/usb_gadget" 2>/dev/null)" ]; then
+		grep -q " $CONFIGFS " /proc/mounts 2>/dev/null && umount "$CONFIGFS" 2>/dev/null || true
+	fi
 }
 
-main() {
-	: > "$LOG" 2>/dev/null
-	log "S99usbserial start"
-	build_gadget
-	force_device_mode
-	while true; do
+supervisor_loop() {
+	echo $$ > "$SUPPID"
+	while [ -e "$FLAG" ]; do
+		if other_usb_gadget_active; then
+			log "supervisor: other USB gadget active, exiting"
+			break
+		fi
+		[ -d "$G" ] || build_gadget
 		bound || bind_when_ready
-		ensure_shell
 		sleep 2
 	done
+	rm -f "$SUPPID" 2>/dev/null || true
+}
+
+gadget_on() {
+	if other_usb_gadget_active; then
+		log "gadget-on refused: USB mode active"
+		return 1
+	fi
+	: > "$FLAG" 2>/dev/null || true
+	build_gadget || { rm -f "$FLAG" 2>/dev/null || true; return 1; }
+	force_device_mode
+	bound || bind_when_ready || { teardown_gadget; rm -f "$FLAG" 2>/dev/null || true; return 1; }
+
+	i=0
+	while [ "$i" -lt 10 ]; do
+		[ -e "$TTY_DEV" ] && break
+		sleep 0.2 2>/dev/null || sleep 1
+		i=$((i + 1))
+	done
+
+	if [ -z "${DISKOS_NO_SUPERVISOR:-}" ] && ! sup_alive; then
+		supervisor_loop </dev/null >/dev/null 2>&1 &
+	fi
+	log "gadget-on ready"
+	return 0
+}
+
+gadget_off() {
+	rm -f "$FLAG" 2>/dev/null || true
+	stop_supervisor
+	teardown_gadget
+	log "gadget-off complete"
+	return 0
 }
 
 case "$1" in
-	start) main & ;;
-	*) exit 1 ;;
+	start)
+		rm -f "$FLAG" "$SUPPID" 2>/dev/null || true
+		log "S99usbserial boot: standby (enable Debug Mode in Settings for USB serial)"
+		;;
+	gadget-on)
+		gadget_on || exit 1
+		;;
+	gadget-off|stop)
+		gadget_off
+		;;
+	*)
+		exit 1
+		;;
 esac
 exit 0
