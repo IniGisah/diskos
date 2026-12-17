@@ -1,13 +1,12 @@
 diskOS macOS recovery
 Keep the complete release download, logs and saved stock image.
 UNKNOWN, timeout, app closed or USB lost after writing may have started:
-Leave the Disc powered and connected for at least 25 minutes after the error.
-Keep the computer awake and the lid open. Do not retry or disconnect during
-this wait: the Disc may still be writing by itself. Then power-cycle it.
-If it will not boot, power it off, hold Volume Down and connect USB for
-mask-ROM mode (the screen stays black). Open diskOS Installer.app and use
-Restore stock with the saved matching stock image. Restore the complete image;
-never resume at a guessed block or bypass a refusal. Recovery is not guaranteed.
+The stepwise v7 writer executes one step per host poll and does not write
+unattended. Unplug USB, hold Power for about 6 seconds to turn the Disc off,
+keep the computer awake and the lid open, then hold Volume Down and connect USB
+for mask-ROM mode (the screen stays black). Open diskOS Installer.app and retry
+or use Restore stock with the saved matching stock image. Restore the complete
+image; never resume at a guessed block or bypass a refusal. Recovery is not guaranteed.
 Keep the entire installer state folder, including stock generations and their
 checksums. Run the app's Contents/MacOS/diskos-installer doctor to print its
 state directory; DISKOS_INSTALLER_HOME overrides the normal per-user location.

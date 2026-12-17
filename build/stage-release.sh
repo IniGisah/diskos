@@ -77,12 +77,12 @@ FORBIDDEN=(signing '*.key' '*.squashfs' '*.sqfs' 'diskos_dev*.bin' 'diskos_publi
 BLOCK_ASSETS=(audiobook-np.png books.png chapters.png quicksettings.png)
 
 # Host-side tools taken from vendor/<TAG>/ (untracked/ignored build outputs): an EXPLICIT allowlist only.
-REQ_VENDOR=(usbboot mksquashfs unsquashfs my_write6_dram.bin disc_spl_lpddr3.bin)
+REQ_VENDOR=(usbboot mksquashfs unsquashfs my_write7_dram.bin disc_spl_lpddr3.bin)
 # Payload that MUST exist in the archive (committed at REF); nothing else from the working tree is added.
 REQ_PAYLOAD=(S97diskos_names diskos-names diskos-udhcpc diskos-network-names-v1 mq_ui S96diskos_select S97diskos_install S99usbserial diskos-debug.sh dropbearmulti diskos-rmguard diskos-selected diskos-bootprobe diskos-artdec diskos-launch diskos-flashstate diskos-verify.sh diskos-root.pub.pem bluealsa bluealsa-custom diskos-avrcpd diskos-webd diskos-web.sh diskos-web-assets.tar.gz)
 MACOS_DYLIBS=(libusb-1.0.0.dylib liblzo2.2.dylib liblz4.1.10.0.dylib liblzma.5.dylib libzstd.1.5.7.dylib)
 # Other files that MUST be in the archive (writer + its build inputs, launcher source, verifier support).
-REQ_ARCHIVE=(flash/my_write6_dram.bin flash/my_write6.c flash/build_nand.sh flash/dram_head.bin flash/dram_head.S flash/dram_head.ld flash/dram.ld
+REQ_ARCHIVE=(flash/my_write7_dram.bin flash/writer/Makefile flash/writer/chips.h flash/writer/nand.h flash/writer/plan.h flash/writer/proto.h flash/writer/sfc.c flash/writer/sha256.c flash/writer/sha256.h flash/writer/start.S flash/writer/writer.c flash/writer/writer.ld flash/my_write6_dram.bin flash/my_write6.c flash/build_nand.sh flash/dram_head.bin flash/dram_head.S flash/dram_head.ld flash/dram.ld
   flash/sha256_min.h flash/disc_spl_lpddr3.bin src/launcher/diskos_launch.c build/build-launcher.sh
   src/flashstate/diskos_flashstate.c build/build-flashstate.sh
   diskos_installer/basegate.py diskos_installer/assets/wordmark.png diskos_installer/assets/wordmark@2x.png
@@ -143,7 +143,7 @@ for TAG in "$@"; do
   fi
   if [ "$TAG" = windows-x86_64 ]; then
     required_vendor=(usbboot.exe mksquashfs.exe unsquashfs.exe bind_winusb.exe msys-2.0.dll
-      my_write6_dram.bin disc_spl_lpddr3.bin MANIFEST.txt)
+      my_write7_dram.bin disc_spl_lpddr3.bin MANIFEST.txt)
   fi
   for f in "${required_vendor[@]}"; do [ -f "vendor/$TAG/$f" ] || miss+=("vendor/$TAG/$f"); done
   if [ "${#miss[@]}" -gt 0 ]; then
@@ -349,7 +349,7 @@ system libusb-1.0 package. `install.sh` checks for missing components.
 
 ## Install / restore / remove
 See the bundled `README.md`. Requires putting the device in mask-ROM (power off, hold Vol-Down, plug
-USB). ~20 min; normally recoverable via mask-ROM, but not guaranteed.
+USB). ~6 min; normally recoverable via mask-ROM, but not guaranteed.
 
 ## Honest status
 Enthusiast flasher. Linux flashing is tested on real hardware; see the release notes for the test

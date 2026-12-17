@@ -164,7 +164,7 @@ def cmd_doctor(args):
             all_ok = False
 
     ui.info("native tools and device files:")
-    for name in ("usbboot", "mksquashfs", "unsquashfs", "my_write6_dram.bin", "disc_spl_lpddr3.bin"):
+    for name in ("usbboot", "mksquashfs", "unsquashfs", flasher.WRITER_NAME, "disc_spl_lpddr3.bin"):
         p = bundle.native(name, required=False)
         need_exec = not name.endswith(".bin")
         ok = bool(p) and _tool_ok(p, need_exec)

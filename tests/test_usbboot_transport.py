@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compile the real transport against native mocks; never open USB devices."""
+import json
 from pathlib import Path
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -106,3 +108,90 @@ class TransportTests(unittest.TestCase):
             p = self.run_case(13, *args)
             self.assertEqual(p.returncode, 1)
             self.assertIn(text, p.stdout + p.stderr)
+
+    def _make_flash_session_inputs(self, tmp, nblocks=10):
+        spl = Path(tmp) / 'spl.bin'
+        writer = Path(tmp) / 'writer.bin'
+        plan = Path(tmp) / 'plan.bin'
+        image = Path(tmp) / 'image.bin'
+        status_out = Path(tmp) / 'status.bin'
+        progress_out = Path(tmp) / 'progress.jsonl'
+        spl.write_bytes(b'SPL!' * 200)
+        writer.write_bytes(b'WRIT' * 400)
+        plan_bytes = bytearray(256)
+        struct.pack_into('<8I', plan_bytes, 0, 0x50574644, 2, 256, 2, nblocks, 1, 4, 1)
+        plan.write_bytes(plan_bytes)
+        # Image padded to 96 MiB on disk, but trimmed to nblocks * 128 KiB
+        img_data = bytes([i % 251 for i in range(nblocks * 131072)]) + b'\x00' * (2 * 131072)
+        image.write_bytes(img_data)
+        return spl, writer, plan, image, status_out, progress_out
+
+    def test_flash_session_happy_path_pipelined(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nblocks = 10
+            spl, writer, plan, image, status_out, progress_out = self._make_flash_session_inputs(tmp, nblocks)
+            p = self.run_case(
+                30, '--flash-session',
+                '--spl', spl, '--writer', writer, '--plan', plan,
+                '--image', image, '--image-bytes', nblocks * 131072,
+                '--status-out', status_out, '--progress-out', progress_out,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn(f'pipe-summary calls=5 bytes={nblocks * 131072} max_chunk=262144 max_inflight=4 flush=1 start1=7 wait_ready=6', p.stderr)
+            self.assertEqual(p.stderr.count('wait-ready timeout=180000'), 6)
+            raw = status_out.read_bytes()
+            self.assertEqual(len(raw), 512)
+            words = struct.unpack('<128I', raw)
+            self.assertEqual(words[0], 0x53574644)
+            self.assertEqual(words[2], 6)  # ST_DONE
+            self.assertEqual(words[15], nblocks)
+            events = [json.loads(line) for line in progress_out.read_text().splitlines()]
+            kinds = [e['event'] for e in events]
+            self.assertIn('spl_ok', kinds)
+            self.assertIn('upload_start', kinds)
+            self.assertIn('upload_done', kinds)
+            self.assertEqual(events[-1], {'event': 'finished', 'state': 6})
+
+    def test_flash_session_gate_refusal_skips_image_upload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            nblocks = 10
+            spl, writer, plan, image, status_out, progress_out = self._make_flash_session_inputs(tmp, nblocks)
+            p = self.run_case(
+                31, '--flash-session',
+                '--spl', spl, '--writer', writer, '--plan', plan,
+                '--image', image, '--image-bytes', nblocks * 131072,
+                '--status-out', status_out, '--progress-out', progress_out,
+            )
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn('pipe-summary calls=0 bytes=0', p.stderr)
+            words = struct.unpack('<128I', status_out.read_bytes())
+            self.assertEqual(words[2], 15)  # ST_FAILED
+            self.assertEqual(words[3], 7)   # E_BASE_MISMATCH
+            self.assertEqual(words[6], 0)   # S_ERASED == 0
+
+    def test_flash_session_spl_diag_failure_aborts_before_writer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spl, writer, plan, image, status_out, progress_out = self._make_flash_session_inputs(tmp)
+            p = self.run_case(
+                32, '--flash-session',
+                '--spl', spl, '--writer', writer, '--plan', plan,
+                '--image', image, '--image-bytes', 10 * 131072,
+                '--status-out', status_out, '--progress-out', progress_out,
+            )
+            self.assertEqual(p.returncode, 1)
+            self.assertIn('SPL DRAM init failed', p.stderr)
+            self.assertFalse(status_out.exists())
+
+    def test_flash_session_pipelined_upload_error_cancels_inflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            spl, writer, plan, image, status_out, progress_out = self._make_flash_session_inputs(tmp, nblocks=10)
+            p = self.run_case(
+                33, '--flash-session',
+                '--spl', spl, '--writer', writer, '--plan', plan,
+                '--image', image, '--image-bytes', 10 * 131072,
+                '--status-out', status_out, '--progress-out', progress_out,
+            )
+            self.assertEqual(p.returncode, 1)
+            self.assertIn('pipe-cancel', p.stderr)
+            self.assertIn('Pipelined bulk OUT failed', p.stderr)
+            self.assertFalse(status_out.exists())

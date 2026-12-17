@@ -63,7 +63,7 @@ the clone root, with the pinned packages already installed, run:
 
 ```sh
 bash build/build-windows-tools.sh
-cmp flash/my_write6_dram.bin vendor/windows-x86_64/my_write6_dram.bin
+cmp flash/my_write7_dram.bin vendor/windows-x86_64/my_write7_dram.bin
 cmp flash/disc_spl_lpddr3.bin vendor/windows-x86_64/disc_spl_lpddr3.bin
 export MSYS2_GNUPGHOME=/etc/pacman.d/gnupg
 bash build/fetch-windows-sources.sh /c/diskos-release-sources
@@ -161,7 +161,7 @@ production ID override is needed.
 
 With explicit owner authorization, stop the host after a
 logged writer start while keeping the Disc powered. Treat the result as UNKNOWN,
-wait at least 25 minutes, power-cycle, then prove boot or complete stock restore
+unplug USB, hold Power ~6 seconds to turn off, re-enter mask-ROM, then prove boot or complete stock restore
 from Windows and Linux. Preserve retained backup-generation paths and logs.
 Cable/power-loss experiments require a separate explicit owner decision.
 

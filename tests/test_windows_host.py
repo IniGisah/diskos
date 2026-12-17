@@ -419,15 +419,17 @@ class FlashRecoveryTests(unittest.TestCase):
             image.write_bytes(b'hsqs')
             def start(cmd, **kwargs):
                 if raw is not None:
-                    Path(cmd[-1]).write_bytes(raw)
+                    Path(cmd[cmd.index('--status-out') + 1]).write_bytes(raw)
                 return Child()
-            for name, value in [('preflight', None), ('_writer_descriptor', (768, 1)),
+            for name, value in [('preflight', None), ('_writer_v7_descriptor', (768, 2, 1)),
                                 ('_start_child', start), ('_kill_child', None)]:
                 stack.enter_context(mock.patch.object(flasher, name, side_effect=value if callable(value) else None,
                                                       return_value=value))
             stack.enter_context(mock.patch.object(bundle, 'native', return_value='unused'))
             stack.enter_context(mock.patch.object(bundle, 'native_env', return_value={}))
-            stack.enter_context(mock.patch.object(flasher.basegate, 'build_plan', return_value=b'plan'))
+            stack.enter_context(mock.patch.object(flasher.basegate, 'trimmed_block_count', return_value=(1, 131072)))
+            stack.enter_context(mock.patch.object(flasher.basegate, 'build_plan_v2',
+                                                  return_value=(b'plan', b'\x22' * 32, 1)))
             stack.enter_context(mock.patch.object(flasher, '_sleep_inhibited'))
             q = queue.Queue()
             rep = QueueReporter(q)
@@ -441,29 +443,34 @@ class FlashRecoveryTests(unittest.TestCase):
                 flasher.flash(str(image), next(iter(flasher.basegate.CATALOGUE)), rep=rep)
             return caught.exception, list(q.queue)
 
-    def terminal_report(self, result=0x600DF10C, capacity=768, gate=1):
-        raw = bytearray(1024)
-        for index, value in ((0, 0x4006E006), (6, capacity), (9, 0x55555555),
-                             (16, result), (flasher.basegate.G_RESULT, gate)):
-            struct.pack_into('<I', raw, index * 4, value)
+    def terminal_report(self, state=None, error=0, erased=1, final_sha=b'\x22' * 32):
+        bg = flasher.basegate
+        if state is None:
+            state = bg.ST_DONE
+        raw = bytearray(512)
+        struct.pack_into('<8I', raw, 0, bg.STATUS_V7_MAGIC, bg.PROTO_V7_VERSION, state, error, 0, 12, erased, 0xc952)
+        struct.pack_into('<4I', raw, bg.S_DONE * 4, 1 if state == bg.ST_DONE else 0, 1, 0, 0)
+        raw[bg.S_FINAL_SHA * 4:bg.S_FINAL_SHA * 4 + 32] = final_sha
         return raw
 
     def test_completed_aborts_are_recoverable(self):
-        for result in range(0xDEAD0001, 0xDEAD0007):
-            with self.subTest(result=hex(result)):
-                error, _ = self.run_result(self.terminal_report(result=result))
+        bg = flasher.basegate
+        for err in (bg.E_SFC, bg.E_NO_SPACE, bg.E_BLOCK, bg.E_TOO_MANY_BAD, bg.E_UNLOCK, bg.E_OOB_UNSTABLE):
+            with self.subTest(err=err):
+                error, _ = self.run_result(self.terminal_report(state=bg.ST_FAILED, error=err))
                 self.assertEqual(error.code, 'E310')
                 self.assertEqual(error.action, RECOVERABLE)
 
-    def test_completed_capacity_mismatch_is_recoverable(self):
-        error, _ = self.run_result(self.terminal_report(capacity=580))
-        self.assertEqual(error.code, 'E311')
+    def test_completed_final_sha_mismatch_is_recoverable(self):
+        error, _ = self.run_result(self.terminal_report(final_sha=b'\xff' * 32))
+        self.assertEqual(error.code, 'E310')
         self.assertEqual(error.action, RECOVERABLE)
 
     def test_exception_after_validated_completion_is_recoverable(self):
-        for result in (0x600DF10C, 0xDEAD0003):
-            with self.subTest(result=hex(result)):
-                error, _ = self.run_result(self.terminal_report(result=result), report_failure='scan:')
+        bg = flasher.basegate
+        for st, err in ((bg.ST_DONE, bg.E_OK), (bg.ST_FAILED, bg.E_BLOCK)):
+            with self.subTest(state=st, err=err):
+                error, _ = self.run_result(self.terminal_report(state=st, error=err), report_failure='scan:')
                 self.assertEqual(error.action, RECOVERABLE)
                 self.assertNotIn('UNKNOWN', error.message)
                 self.assertIsInstance(error.__cause__, ValueError)
@@ -471,40 +478,39 @@ class FlashRecoveryTests(unittest.TestCase):
     def test_exception_before_validation_waits(self):
         error, _ = self.run_result(self.terminal_report(), report_failure='usbboot exit=')
         self.assertEqual(error.code, 'E301')
-        self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER)
+        self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER_V7)
         self.assertIsInstance(error.__cause__, ValueError)
 
     def test_unvalidated_terminal_reports_wait(self):
-        for result, gate, erasing, code in ((0xDEAD0003, 0, 0, 'E310'),
-                                          (0xDEAD0003, 0xDEAD0008, 0, 'E310'),
-                                          (0x12345678, 1, 0, 'E310'),
-                                          (0xDEAD0008, 0xDEAD0008, 1, 'E321')):
-            with self.subTest(result=hex(result), gate=hex(gate)):
-                raw = self.terminal_report(result=result, gate=gate)
-                struct.pack_into('<I', raw, flasher.basegate.G_ERASING * 4, erasing)
+        bg = flasher.basegate
+        for state, err, erased, code in ((bg.ST_WRITE, bg.E_BLOCK, 1, 'E310'),
+                                         (bg.ST_IMAGE, bg.E_OK, 0, 'E310'),
+                                         (bg.ST_FAILED, bg.E_BASE_MISMATCH, 1, 'E321')):
+            with self.subTest(state=state, err=err):
+                raw = self.terminal_report(state=state, error=err, erased=erased)
                 error, _ = self.run_result(raw)
                 self.assertEqual(error.code, code)
-                self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER)
+                self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER_V7)
 
     def test_incomplete_results_wait_before_power_off(self):
-        for raw in (None, b'short', bytes(1024)):
+        for raw in (None, b'short', bytes(512)):
             with self.subTest(raw_length=None if raw is None else len(raw)):
                 error, _ = self.run_result(raw)
-                self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER)
+                self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER_V7)
                 self.assertNotIn('nothing written', str(error))
 
     def test_unvalidated_refusal_is_unknown(self):
-        raw = bytearray(1024)
-        for index, value in ((0, 0x4006E006), (9, 0x55555555), (16, 0xDEAD0008), (128, 0)):
-            struct.pack_into('<I', raw, index * 4, value)
+        raw = bytearray(512)
+        bg = flasher.basegate
+        struct.pack_into('<4I', raw, 0, bg.STATUS_V7_MAGIC, 99, bg.ST_FAILED, bg.E_BASE_MISMATCH)
         error, _ = self.run_result(raw)
         self.assertNotIsInstance(error, flasher.BaseRefused)
-        self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER)
+        self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER_V7)
 
     def test_timeout_and_interrupt_keep_wait_guidance(self):
         for failure in (subprocess.TimeoutExpired('usbboot', 1), KeyboardInterrupt()):
             error, events = self.run_result(None, failure)
             if isinstance(error, flasher.FlashError):
-                self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER)
+                self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER_V7)
             else:
-                self.assertTrue(any(flasher.WAIT_THEN_RECOVER in str(e) for e in events))
+                self.assertTrue(any(flasher.WAIT_THEN_RECOVER_V7 in str(e) for e in events))

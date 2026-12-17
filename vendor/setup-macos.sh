@@ -5,7 +5,7 @@
 # Produces, for the Mac's current arch (arm64 or x86_64):
 #   vendor/macos-<arch>/usbboot                 (compiled from ../src/usbboot)
 #   vendor/macos-<arch>/mksquashfs, unsquashfs  (lzo-capable)
-#   vendor/macos-<arch>/my_write6_dram.bin, disc_spl_lpddr3.bin  (device blobs)
+#   vendor/macos-<arch>/my_write7_dram.bin, disc_spl_lpddr3.bin  (device blobs)
 #   vendor/macos-<arch>/lib/*.dylib             (bundled deps; load paths rewritten)
 #
 # Build-time deps (Homebrew): libusb, squashfs, lzo, dylibbundler.
@@ -97,7 +97,7 @@ cp "$UNSQ" "$OUT/unsquashfs"
 echo "   squashfs-tools: lzo OK"
 
 # --- device blobs (arch-neutral) --------------------------------------------
-cp flash/my_write6_dram.bin  "$OUT/my_write6_dram.bin"
+cp flash/my_write7_dram.bin  "$OUT/my_write7_dram.bin"
 cp flash/disc_spl_lpddr3.bin "$OUT/disc_spl_lpddr3.bin"
 
 # Resolve both directory and file symlinks before checking dylib provenance.

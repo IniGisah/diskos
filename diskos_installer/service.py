@@ -104,7 +104,7 @@ def _flash_with_backup(image, mver, pending, log_name, rep):
         v = getattr(e, "verdict", None)
         if pending and getattr(e, "pre_launch", False):
             _settle("discard", pending, rep, "discarded (nothing was sent to the Disc)")
-        elif pending and v and v.get("result") == 1:   # base proven; the write failed - still the right recovery image
+        elif pending and v and (v.get("result") == 1 or (v.get("magic") == basegate.STATUS_V7_MAGIC and v.get("matched_base") == mver)):   # base proven; the write failed - still the right recovery image
             _settle("promote", pending, rep, "committed (the Disc's base was confirmed before the write failed)")
         elif pending:
             rep.warning(f"flash result unknown - the new stock backup ({pending}) is kept but NOT made current")
@@ -220,7 +220,7 @@ def do_install(params, rep, confirm):
         "variant": variant,
         "image": out_bin,
         "ota": imagebuild.describe_ota(ota_cfg),
-        "duration": "about 20 minutes",
+        "duration": "about 6 minutes",
         "consequence": INSTALL_CONSEQUENCE,
         "requires": (f"The Disc must already run FiiO's full {basegate.CATALOGUE[mver]['name']} "
                      "(kernel + recovery). The writer checks this before changing anything and stops "
@@ -301,7 +301,7 @@ def do_restore(params, rep, confirm):
     summary = {
         "action": "restore-stock",
         "image": stock_bin,
-        "duration": "about 20 minutes",
+        "duration": "about 6 minutes",
         "consequence": RESTORE_CONSEQUENCE,
         "requires": (f"This stock image is FiiO {basegate.CATALOGUE[mver]['name']}. The Disc must already run that "
                      "firmware's kernel + recovery; the writer checks this first and stops with nothing written "

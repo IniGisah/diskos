@@ -2,11 +2,11 @@ diskOS Windows recovery
 Extract the whole ZIP before opening diskos-installer.exe. Keep _internal and
 all sidecars together. Use diskos-installer-cli.exe for terminal commands.
 UNKNOWN, timeout, app closed or USB lost after writing may have started:
-Leave the Disc powered and connected for at least 25 minutes after the error.
-Keep the computer awake. Do not retry or disconnect during this wait: the Disc
-may still be writing by itself. Then power-cycle it. If it will not boot, power
-it off, hold Volume Down and connect USB for mask-ROM (the screen stays black).
-Use Restore stock, or the Linux installer with the same matching stock backup.
+The stepwise v7 writer executes one step per host poll and does not write
+unattended. Unplug USB, hold Power for about 6 seconds to turn the Disc off,
+then hold Volume Down and connect USB for mask-ROM (the screen stays black)
+and retry the flash or use Restore stock (or the Linux installer with the same
+matching stock backup). Keep the computer awake during the retry.
 Restore the complete image; never resume at a guessed block or bypass a refusal.
 Recovery is not guaranteed for every unit or failure.
 Keep logs and the entire state folder: normally %LOCALAPPDATA%\diskos-installer,
@@ -46,7 +46,8 @@ Other errors (the UNKNOWN instructions above always take priority):
   reason. Never edit a damaged backup or move the only copy to retry.
 - E2xx: image build/firmware refused. Check free space and the official firmware
   download, keep the log and get help if it repeats; do not bypass validation.
-- E301/E302/E303/E310/E321, UNKNOWN or an uncertain writer start: wait 25 minutes
+- E301/E302/E303/E310/E321, UNKNOWN or an uncertain writer start: unplug USB,
+  hold Power for about 6 seconds, return to mask-ROM and retry or restore stock
   as above. E304: process could not start; keep the log and check the package.
 - E320: the base gate refused before writing. Read the full reason and use the
   matching action below; E320 can report any of these F-code conditions.
@@ -65,6 +66,8 @@ Other errors (the UNKNOWN instructions above always take priority):
   F209/F210/F211 (kernel/recovery missing or component exceeds its partition):
   preserve state and logs and get help. Changing the selected firmware does
   not repair these partitions. Never bypass the gate or force a write.
+- F212 (unknown/unsupported SPI-NAND chip): nothing was written. Preserve logs
+  and report the reported NAND chip ID so support can be verified before writing.
 - E311/F1xx: writer failed or gave an unexpected result. Keep logs and restore
-  the complete matching stock image; follow the wait above if completion is
-  uncertain. For any other error, keep its full message and logs and get help.
+  the complete matching stock image via fresh mask-ROM. For any other error, keep
+  its full message and logs and get help.

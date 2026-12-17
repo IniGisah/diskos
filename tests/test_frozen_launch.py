@@ -8,6 +8,7 @@ import json
 import ntpath
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -312,18 +313,19 @@ class WindowsPathTests(unittest.TestCase):
                 vendor = ntpath.join(root, 'vendor', 'windows-x86_64')
                 tool = ntpath.join(vendor, 'usbboot.exe')
                 native_path = lambda name: ntpath.join(vendor, name)
-                cmd = flasher._flash_command(tool, native_path('disc_spl_lpddr3.bin'),
-                    native_path(flasher.WRITER_NAME), image, ntpath.join(work, 'plan.bin'),
-                    ntpath.join(work, 'poison.bin'), ntpath.join(work, 'dbg.bin'))
+                cmd = flasher._flash_v7_command(tool, native_path('disc_spl_lpddr3.bin'),
+                    native_path(flasher.WRITER_NAME), ntpath.join(work, 'plan.bin'),
+                    ntpath.join(work, 'status.bin'), ntpath.join(work, 'progress.jsonl'),
+                    image_path=image, image_bytes=131072)
                 for obj, name, value in ((bundle, 'resource_root', root), (bundle, 'vendor_dir', vendor),
                         (bundle, 'native_env', {}), (bundle, 'verify_windows_flash_bundle', None),
-                        (basegate, 'build_plan', b'plan'), (flasher, 'preflight', None),
-                        (flasher, '_writer_descriptor', (768, basegate.BLOB_SCHEMA))):
+                        (basegate, 'trimmed_block_count', (1, 131072)),
+                        (basegate, 'build_plan_v2', (b'plan', b'\x11' * 32, 1)), (flasher, 'preflight', None),
+                        (flasher, '_writer_v7_descriptor', (768, basegate.PROTO_V7_VERSION, 1))):
                     stack.enter_context(mock.patch.object(obj, name, return_value=value))
                 stack.enter_context(mock.patch.object(bundle, 'native', side_effect=native_path))
                 stack.enter_context(mock.patch.object(flasher, 'windows_dev_flash', return_value=ExitStack()))
-                files = [io.BytesIO(b'plan'), io.BytesIO(b'\xee' * 128)]
-                stack.enter_context(mock.patch('builtins.open', side_effect=files))
+                stack.enter_context(mock.patch('builtins.open', side_effect=lambda *a, **kw: io.BytesIO(b'plan')))
                 raw = b'G' + json.dumps(capability(cmd)).encode('ascii')
                 child_sys = types.SimpleNamespace(platform='win32', stdin=mock.Mock(buffer=io.BytesIO(raw)),
                                                  stdout=io.StringIO(), stderr=io.StringIO())
@@ -333,7 +335,8 @@ class WindowsPathTests(unittest.TestCase):
                 self.assertEqual(flash_child.main([flash_child.CHILD_MODE, NONCE]), 17,
                                  child_sys.stderr.getvalue())
                 self.assertEqual(native.call_args.args[0], cmd)
-                self.assertFalse(any(c.args[0].endswith('dbg.bin') for c in self.long_api.call_args_list))
+                self.assertFalse(any(c.args[0].endswith(('status.bin', 'progress.jsonl'))
+                                     for c in self.long_api.call_args_list))
 
     def test_alias_containment_and_case(self):
         for path, root in ((r'C:\SHORT~1\file', 'C:\\Long Name\u00e9'),
@@ -434,17 +437,26 @@ class BundleAuthorizationTests(unittest.TestCase):
         self.writer = self.vendor / flasher.WRITER_NAME; self.writer.write_bytes(b'writer')
         self.spl = self.vendor / 'disc_spl_lpddr3.bin'; self.spl.write_bytes(b'spl')
         self.work = self.root / 'flash'; self.work.mkdir()
-        self.image = self.work / 'image.bin'; self.image.write_bytes(b'hsqs' + bytes(4092))
-        self.plan = self.work / 'plan.bin'; self.plan.write_bytes(basegate.build_plan('257', str(self.image)))
-        self.poison = self.work / 'poison.bin'; self.poison.write_bytes(b'\xee' * 128)
-        self.cmd = flasher._flash_command(*map(str, (self.tool, self.spl, self.writer, self.image,
-                                                    self.plan, self.poison, self.work / 'dbg.bin')))
+        self.image = self.work / 'image.bin'
+        img_hdr = bytearray(131072)
+        img_hdr[0:4] = b'hsqs'
+        struct.pack_into('<Q', img_hdr, 40, 4096)
+        self.image.write_bytes(bytes(img_hdr))
+        self.plan = self.work / 'plan.bin'
+        plan_bytes, _, _ = basegate.build_plan_v2('257', str(self.image), nblocks=1)
+        self.plan.write_bytes(plan_bytes)
+        self.cmd = flasher._flash_v7_command(
+            str(self.tool), str(self.spl), str(self.writer), str(self.plan),
+            str(self.work / 'status.bin'), str(self.work / 'progress.jsonl'),
+            image_path=str(self.image), image_bytes=131072,
+        )
         self.stack.enter_context(mock.patch.object(bundle, 'resource_root', return_value=str(self.root)))
         self.stack.enter_context(mock.patch.object(platform_probe, 'host', return_value=('windows', 'x86_64')))
         self.stack.enter_context(mock.patch.object(platform_probe, 'windows_dev_runtime', return_value=True))
         self.stack.enter_context(mock.patch.dict(os.environ, DISKOS_WINDOWS_DEV_FLASH='1'))
-        self.stack.enter_context(mock.patch.object(flasher, 'IMG_SIZE', 4096))
-        self.desc = self.stack.enter_context(mock.patch.object(flasher, '_writer_descriptor', return_value=(0, basegate.BLOB_SCHEMA)))
+        self.stack.enter_context(mock.patch.object(flasher, 'IMG_SIZE', 131072))
+        self.desc = self.stack.enter_context(mock.patch.object(
+            flasher, '_writer_v7_descriptor', return_value=(768, basegate.PROTO_V7_VERSION, 1)))
         self.probes = self.stack.enter_context(mock.patch.object(flasher, '_probe_helpers'))
         self.stack.enter_context(mock.patch.object(flasher.windows_usb, 'inventory', return_value={}))
         self.stack.enter_context(mock.patch.object(flasher.windows_usb, 'require_target'))
@@ -488,8 +500,8 @@ class BundleAuthorizationTests(unittest.TestCase):
         with self.assertRaises(flasher.FlashError): flash_child.bundled_tool()
 
     def test_arbitrary_executable_and_raw_usb_operations_rejected(self):
-        for index, value in ((0, str(self.root / 'usbboot.exe')), (5, str(self.image)),
-                             (11, str(self.image)), (25, '0'), (31, '4096')):
+        for index, value in ((0, str(self.root / 'usbboot.exe')), (6, str(self.image)),
+                             (8, str(self.image)), (16, str(self.writer)), (18, '4096')):
             cmd = list(self.cmd); cmd[index] = value
             with self.subTest(index=index), self.assertRaises((ValueError, OSError)):
                 flash_child.authorized_command(capability(cmd))
@@ -517,15 +529,17 @@ class BundleAuthorizationTests(unittest.TestCase):
         with mock.patch.object(os.path, 'realpath', return_value=str(self.root.parent)):
             with self.assertRaises(ValueError): flash_child.checked_path(str(self.tool), str(self.root))
 
-    def test_modified_plan_poison_writer_and_existing_readback_rejected(self):
-        for path, raw in ((self.plan, b'forged'), (self.poison, b'bad')):
-            original = path.read_bytes(); path.write_bytes(raw)
-            with self.assertRaises(ValueError): flash_child.authorized_command(capability(self.cmd))
-            path.write_bytes(original)
-        with mock.patch.object(flasher, '_writer_descriptor', return_value=None):
-            with self.assertRaises(ValueError): flash_child.authorized_command(capability(self.cmd))
-        (self.work / 'dbg.bin').write_bytes(b'existing')
+    def test_modified_plan_writer_and_existing_outputs_rejected(self):
+        original = self.plan.read_bytes(); self.plan.write_bytes(b'forged')
         with self.assertRaises(ValueError): flash_child.authorized_command(capability(self.cmd))
+        self.plan.write_bytes(original)
+        with mock.patch.object(flasher, '_writer_v7_descriptor', return_value=None):
+            with self.assertRaises(ValueError): flash_child.authorized_command(capability(self.cmd))
+        for existing in ('status.bin', 'progress.jsonl'):
+            p = self.work / existing
+            p.write_bytes(b'existing')
+            with self.assertRaises(ValueError): flash_child.authorized_command(capability(self.cmd))
+            p.unlink()
         self.probes.assert_not_called()
 
     def test_child_image_runtime_and_environment_gates_repeated(self):
@@ -533,8 +547,12 @@ class BundleAuthorizationTests(unittest.TestCase):
             with mock.patch.object(platform_probe, 'windows_dev_runtime', return_value=runtime), \
                     mock.patch.dict(os.environ, DISKOS_WINDOWS_DEV_FLASH=env):
                 with self.assertRaises(flasher.FlashError): flash_child.authorized_command(capability(self.cmd))
-        self.image.write_bytes(b'hsqs')
-        self.plan.write_bytes(basegate.build_plan('257', str(self.image)))
+        bad_img = bytearray(2 * 131072)
+        bad_img[0:4] = b'hsqs'
+        struct.pack_into('<Q', bad_img, 40, 4096)
+        self.image.write_bytes(bytes(bad_img))
+        plan_bytes, _, _ = basegate.build_plan_v2('257', str(self.image), nblocks=1)
+        self.plan.write_bytes(plan_bytes)
         with self.assertRaises(flasher.FlashError) as caught:
             flash_child.authorized_command(capability(self.cmd))
         self.assertEqual(caught.exception.code, 'E121')
@@ -549,8 +567,12 @@ class BundleAuthorizationTests(unittest.TestCase):
                 with mock.patch.object(flasher._build_capabilities, 'WINDOWS_FLASH', enabled):
                     if enabled:
                         self.assertEqual(flash_child.authorized_command(request)[0], self.cmd)
-                        self.image.write_bytes(b'hsqs')
-                        self.plan.write_bytes(basegate.build_plan('257', str(self.image)))
+                        bad_img = bytearray(2 * 131072)
+                        bad_img[0:4] = b'hsqs'
+                        struct.pack_into('<Q', bad_img, 40, 4096)
+                        self.image.write_bytes(bytes(bad_img))
+                        plan_bytes, _, _ = basegate.build_plan_v2('257', str(self.image), nblocks=1)
+                        self.plan.write_bytes(plan_bytes)
                     with self.assertRaises(flasher.FlashError) as caught:
                         flash_child.authorized_command(request)
                     self.assertEqual(caught.exception.code, 'E121' if enabled else 'E101')

@@ -4,7 +4,7 @@
 
 Layout (in the source tree AND inside the PyInstaller bundle):
     <root>/vendor/<os>-<arch>/   usbboot, mksquashfs, unsquashfs,
-                                 my_write6_dram.bin, disc_spl_lpddr3.bin,
+                                 my_write7_dram.bin, disc_spl_lpddr3.bin,
                                  lib/ (bundled .so/.dylib for usbboot)
     <root>/payload/              mq_ui, S97diskos_install, S99usbserial,
                                  diskos_manifest templates, etc.

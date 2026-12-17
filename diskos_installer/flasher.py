@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 diskOS contributors
 """Mask-ROM USB flashing - Python wrapper around the PROVEN native binaries
-(usbboot + the my_write6 DRAM NAND writer + the X2000 SPL). We do NOT reimplement
+(usbboot + the my_write7 DRAM NAND writer + the X2000 SPL). We do NOT reimplement
 the flashing protocol; we orchestrate it, watch it, and interpret the result.
 
-Faithful port of flash_diskos.sh, with the python helper snippets (poison blob,
-debug-struct parse) folded in natively, plus honest progress and fail-closed
-result interpretation.
+Stepwise kseg0 flash protocol with basegate verification, block-level retry,
+SKIP_SAME, and final read-back SHA-256 verification.
 """
 
 import os
@@ -19,12 +18,16 @@ import struct
 import sys
 import subprocess
 import tempfile
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 
 from . import _build_capabilities, basegate, bundle, flash_child, platform_probe, windows_usb
 from .reporter import CLIReporter
-from .errors import FlashError, DEVICE_RESULT_CODES, WAIT_THEN_RECOVER, RECOVERABLE
+from .errors import (
+    FlashError, DEVICE_RESULT_CODES, DEVICE_V7_ERROR_CODES,
+    WAIT_THEN_RECOVER, WAIT_THEN_RECOVER_V7, RECOVERABLE,
+)
 
 
 class BaseRefused(FlashError):
@@ -37,12 +40,22 @@ class BaseRefused(FlashError):
         self.verdict = verdict
 
 
-# The ONLY writer this installer will run: flash/my_write6.c built by flash/build_nand.sh (reproducible, byte-exact).
-# Identified by its exact SHA-256 - not by a code offset - so an older writer that would ignore the base plan can
-# never be started. Its descriptor (magic "DGWD") must also agree on protocol, variant and capacity.
-WRITER_NAME = "my_write6_dram.bin"
-WRITER_SHA256 = "105f95bbd560f8f00596f55ca4de0b99750e7b29e0030225efbaaa24578b3a0d"
+# The ONLY writer this installer will run: flash/writer/ my_write7 (kseg0 stepwise writer).
+# Identified by its exact SHA-256 and "DGWD" descriptor so an unknown/unpinned writer can never run.
+WRITER_NAME = "my_write7_dram.bin"
+WRITER_SHA256 = "98f2d81ed8745f9fbe83e468fe8736e1b95458a482a51a9e2e420cb8c50f1427"
 PLAN_ADDR = "0xa0b00000"
+
+WRITER_V7_NAME = WRITER_NAME
+WRITER_V7_SHA256 = WRITER_SHA256
+WRITER_V6_NAME = "my_write6_dram.bin"
+WRITER_V6_SHA256 = "105f95bbd560f8f00596f55ca4de0b99750e7b29e0030225efbaaa24578b3a0d"
+FLASH_V7_EXPECT_SECS = 6 * 60
+FLASH_V7_HARD_TIMEOUT_SECS = 20 * 60
+
+
+def _active_v7_sha256():
+    return WRITER_V7_SHA256
 
 IMG_SIZE = 100663296
 SQUASH_MAGIC = b"hsqs"
@@ -58,7 +71,7 @@ _FLASH_WAIT_SECS = int(FLASH_WAIT) if FLASH_WAIT.isdigit() else 1080
 
 RESULT_NAMES = {code: name for code, (_fcode, name) in DEVICE_RESULT_CODES.items()}
 
-FLASH_EXPECT_SECS = 20 * 60   # ~20 min expected (the base check + image hash add time; not yet measured)
+FLASH_EXPECT_SECS = FLASH_V7_EXPECT_SECS
 # Hard ceiling for the whole usbboot invocation: the writer --wait plus margin for the image
 # download + result readback; then treat a still-running usbboot as a hung/reset device and
 # terminate it (E303) rather than blocking forever.
@@ -355,13 +368,14 @@ def _parse_debug(dbg_path):
 
 
 def _writer_descriptor(writer_path):
-    """(nlogblocks, blob_schema) of the pinned production writer, or None if the file is not exactly it."""
+    """(nlogblocks, blob_schema) of the legacy v6 production writer, or None if not exact."""
     import hashlib
     try:
-        data = open(writer_path, "rb").read()
+        with open(writer_path, "rb") as f:
+            data = f.read()
     except OSError:
         return None
-    if hashlib.sha256(data).hexdigest() != WRITER_SHA256:
+    if hashlib.sha256(data).hexdigest() != WRITER_V6_SHA256:
         return None
     k = data.find(struct.pack("<I", 0x44574744))              # "DGWD" descriptor
     if k < 0 or k + 32 > len(data):
@@ -372,6 +386,31 @@ def _writer_descriptor(writer_path):
     return nlog, schema
 
 
+def _writer_v7_descriptor(writer_path, expected_sha=None):
+    """(max_blocks, proto_version, variant) of the pinned v7 writer, or None."""
+    import hashlib
+    expected = expected_sha or WRITER_V7_SHA256
+    if not expected:
+        return None
+    try:
+        with open(writer_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != expected:
+        return None
+    k = data.find(struct.pack("<I", 0x44574744))
+    if k < 0 or k + 32 > len(data):
+        return None
+    magic, tool, variant, schema, start, max_blocks, plan_addr, status_addr = struct.unpack("<8I", data[k:k + 32])
+    if (tool != 7 or variant not in (1, 2, 3) or schema != basegate.PROTO_V7_VERSION
+            or plan_addr != 0xa0b00000 or status_addr != 0xa0a00000):
+        return None
+    if variant == 1 and (start != basegate.MTD2_FIRST or max_blocks != basegate.WR_MAX_BLOCKS):
+        return None
+    return max_blocks, schema, variant
+
+
 def flash(image_path, target_ver, log_path=None, rep=None):
     """Flash `image_path` (built from firmware `target_ver`'s rootfs) via mask-ROM. The writer first proves ON THE
     DEVICE that the Disc's kernel + recovery are exactly `target_ver`'s (basegate) and that the image in its memory is
@@ -380,7 +419,10 @@ def flash(image_path, target_ver, log_path=None, rep=None):
     rep = rep or CLIReporter()
     launched = [False]
     completed = [False]
+    v7_sha = _active_v7_sha256()
     try:
+        if v7_sha:
+            return _flash_v7(image_path, target_ver, log_path, rep, launched, completed, v7_sha)
         return _flash(image_path, target_ver, log_path, rep, launched, completed)
     except FlashError as e:
         if not launched[0]:
@@ -391,12 +433,271 @@ def flash(image_path, target_ver, log_path=None, rep=None):
             if completed[0]:
                 raise FlashError(f"flash writer finished; host/reporting error: {e}",
                                  code="E301", action=RECOVERABLE) from e
-            raise FlashError(f"flash result UNKNOWN: {e}", code="E301", action=WAIT_THEN_RECOVER) from e
+            action = WAIT_THEN_RECOVER_V7 if v7_sha else WAIT_THEN_RECOVER
+            raise FlashError(f"flash result UNKNOWN: {e}", code="E301", action=action) from e
         # an OS/tool error before usbboot started (temp dir, plan/log file, Popen itself): the Disc is untouched
         err = FlashError(f"could not start the flash: {e}", code="E304",
                          action="nothing was sent to the Disc; fix the problem above and retry")
         err.pre_launch = True
         raise err from e
+
+
+def _flash_v7_command(usbboot, spl, writer, plan, status_out, progress_out, image_path=None, image_bytes=None):
+    cmd = [
+        usbboot, "-v", "--cpu", "x2000", "--flash-session",
+        "--spl", spl, "--writer", writer, "--plan", plan,
+        "--status-out", status_out, "--progress-out", progress_out,
+    ]
+    if image_path is not None:
+        cmd += ["--image", image_path]
+        if image_bytes is not None:
+            cmd += ["--image-bytes", str(image_bytes)]
+    return cmd
+
+
+_V7_STATE_NAMES = {
+    basegate.ST_GATE: "Checking stock firmware base",
+    basegate.ST_IMAGE: "Verifying uploaded image",
+    basegate.ST_SCAN: "Scanning for bad blocks",
+    basegate.ST_WRITE: "Writing rootfs",
+    basegate.ST_FINAL: "Verifying written rootfs",
+}
+
+
+class _ProgressTailer:
+    """Tail usbboot's JSONL progress file into Reporter calls without using stdout pipes."""
+
+    def __init__(self, path, rep, nblocks, base_total):
+        self.path = path
+        self.rep = rep
+        self.nblocks = nblocks
+        self.base_total = base_total
+        self._stop = threading.Event()
+        self._thread = None
+        self._last_state = None
+        self._last_upload = False
+        self._uploaded = False
+
+    def start(self):
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self):
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=2)
+        self._drain_once(getattr(self, "_offset", 0))
+
+    def _run(self):
+        self._offset = 0
+        while not self._stop.is_set():
+            self._offset = self._drain_once(self._offset)
+            self._stop.wait(0.15)
+
+    def _drain_once(self, offset):
+        if not os.path.exists(self.path):
+            return offset
+        try:
+            with open(self.path, "rb") as f:
+                f.seek(offset)
+                chunk = f.read()
+        except OSError:
+            return offset
+        nl = chunk.rfind(b"\n")
+        if nl < 0:
+            return offset
+        complete = chunk[:nl + 1]
+        for raw_line in complete.splitlines():
+            try:
+                ev = json.loads(raw_line.decode("utf-8"))
+            except (ValueError, UnicodeDecodeError):
+                continue
+            self._handle(ev)
+        return offset + nl + 1
+
+    def _handle(self, ev):
+        kind = ev.get("event")
+        if kind == "spl_ok":
+            self.rep.status("DRAM initialized; verifying stock base")
+        elif kind == "upload_start":
+            self._uploaded = False
+            self._last_upload = True
+            self.rep.status("Uploading rootfs image")
+            self.rep.progress(0, ev.get("total", 1))
+        elif kind == "upload":
+            self.rep.progress(ev.get("sent", 0), ev.get("total", 1))
+        elif kind == "upload_done":
+            self._uploaded = True
+            self._last_state = None
+            self.rep.progress(ev.get("total", 1), ev.get("total", 1))
+            self._last_upload = False
+        elif kind == "step":
+            st = ev.get("state")
+            if st == basegate.ST_IMAGE and not self._uploaded and ev.get("hashed", 0) == 0:
+                return
+            if st != self._last_state and st in _V7_STATE_NAMES:
+                self._last_state = st
+                self.rep.status(_V7_STATE_NAMES[st])
+            if st == basegate.ST_GATE:
+                self.rep.progress(ev.get("hashed", 0), self.base_total or 1)
+            elif st in (basegate.ST_IMAGE, basegate.ST_FINAL):
+                self.rep.progress(ev.get("hashed", 0), ev.get("total") or 1)
+            elif st == basegate.ST_WRITE:
+                self.rep.progress(ev.get("done", 0), self.nblocks or 1)
+
+
+def _flash_v7(image_path, target_ver, log_path, rep, launched, completed, expected_sha):
+    preflight(image_path, rep)
+    image_path = os.path.abspath(image_path)
+
+    usbboot = bundle.native("usbboot")
+    writer = bundle.native(WRITER_V7_NAME)
+    spl = bundle.native("disc_spl_lpddr3.bin")
+
+    desc = _writer_v7_descriptor(writer, expected_sha=expected_sha)
+    if desc is None:
+        raise FlashError(
+            "the v7 NAND writer is not the exact build this installer was made with - refusing to run it",
+            code="E123", action="use a diskOS installer bundle built by this project")
+    if target_ver not in basegate.CATALOGUE:
+        raise FlashError(f"no known firmware base for V{target_ver} - refusing to flash", code="E125",
+                         action="this firmware version is not supported by this installer")
+    try:
+        nblocks, trimmed_bytes = basegate.trimmed_block_count(image_path)
+    except ValueError as e:
+        raise FlashError(str(e), code="E122") from e
+    if nblocks > desc[0]:
+        raise FlashError(
+            f"image needs {nblocks} blocks but writer supports at most {desc[0]}",
+            code="E124", action="rebuild the v7 writer with WR_MAX_BLOCKS covering the image")
+    rep.log(f"trimmed image payload: {nblocks} blocks ({trimmed_bytes} bytes; skipped {IMG_SIZE - trimmed_bytes} zero bytes)")
+
+    tmp = tempfile.mkdtemp(prefix="diskos-flash-")
+    status_out = os.path.join(tmp, "status.bin")
+    progress_out = os.path.join(tmp, "progress.jsonl")
+    plan = os.path.join(tmp, "plan.bin")
+    plan_bytes, image_sha, _ = basegate.build_plan_v2(target_ver, image_path, nblocks=nblocks)
+    with open(plan, "wb") as f:
+        f.write(plan_bytes)
+    rep.log(f"base required on the Disc: {basegate.CATALOGUE[target_ver]['name']}")
+
+    cmd = _flash_v7_command(usbboot, spl, writer, plan, status_out, progress_out,
+                            image_path=image_path, image_bytes=trimmed_bytes)
+
+    rep.phase("Flashing (mask-ROM) - about 6 minutes", destructive=True)
+    rep.warning("Do NOT disconnect the device or let the host sleep during the flash.")
+
+    logf = open(log_path, "w") if log_path else open(os.path.join(tmp, "flash.log"), "w")
+    base_total = sum(basegate.CATALOGUE[target_ver][p][0] for p in basegate.PARTS)
+    tailer = _ProgressTailer(progress_out, rep, nblocks, base_total)
+    tailer.start()
+    proc = None
+    try:
+        try:
+            with _sleep_inhibited(rep):
+                child_kw = {"target_ver": target_ver} if platform_probe.host()[0] == "windows" else {}
+                proc = _start_child(cmd, **child_kw, stdout=logf, stderr=subprocess.STDOUT,
+                                    env=bundle.native_env(cmd[0]))
+                launched[0] = True
+                try:
+                    rc = proc.wait(timeout=FLASH_V7_HARD_TIMEOUT_SECS)
+                except subprocess.TimeoutExpired:
+                    _kill_child(proc)
+                    raise FlashError(
+                        f"flash timed out after {FLASH_V7_HARD_TIMEOUT_SECS // 60} min. Result UNKNOWN.",
+                        code="E303", action=WAIT_THEN_RECOVER_V7)
+                except BaseException:
+                    rep.warning("The flash was interrupted on this computer. " + WAIT_THEN_RECOVER_V7)
+                    _kill_child(proc)
+                    raise
+        finally:
+            tailer.stop()
+            if isinstance(proc, _WindowsChild):
+                proc.close()
+            logf.close()
+
+        if isinstance(proc, _WindowsChild) and rc == flash_child.VALIDATION_REFUSED:
+            error = FlashError(
+                "The flash could not start because Windows flash validation failed. "
+                "Nothing was sent by the flash transfer.", code="E304",
+                action="See Details for the validation failure. Correct the reported problem "
+                       "and retry; no flash-recovery wait is needed.")
+            error.pre_launch = True
+            raise error
+
+        rep.log(f"usbboot exit={rc}")
+        if not os.path.exists(status_out):
+            raise FlashError(
+                "no status readback produced - flash result UNKNOWN; assume FAILED",
+                code="E301", action=WAIT_THEN_RECOVER_V7)
+        with open(status_out, "rb") as f:
+            raw = f.read()
+        try:
+            st = basegate.read_status_v2(raw)
+        except ValueError as e:
+            raise FlashError(f"{e} - flash result UNKNOWN", code="E302", action=WAIT_THEN_RECOVER_V7) from e
+
+        valid_hdr = st["magic"] == basegate.STATUS_V7_MAGIC and st["version"] == basegate.PROTO_V7_VERSION
+        if valid_hdr and st["state"] == basegate.ST_FAILED and st["error"] in basegate.V7_REFUSAL_ERRORS:
+            if st["erase_started"]:
+                raise FlashError("the writer reported a refusal AFTER starting to erase - flash result UNKNOWN",
+                                 code="E321", action=WAIT_THEN_RECOVER_V7)
+            completed[0] = True
+            rep.log(f"base gate: error={st['error']} detail=0x{st['detail']:x}; Disc base seen: "
+                    f"{st['matched_base'] or 'unknown'}")
+            raise BaseRefused(basegate.refusal_message_v2(st, target_ver), st)
+
+        ok = (valid_hdr and st["state"] == basegate.ST_DONE
+              and st["error"] == basegate.E_OK
+              and st["final_sha"] == image_sha.hex())
+        completed[0] = valid_hdr and st["state"] in (basegate.ST_DONE, basegate.ST_FAILED)
+        if st["nand_id"]:
+            rep.log(f"NAND: 0x{st['nand_id']:04x} ({st['nand_name'] or 'unknown'})")
+        rep.log(f"scan: bad-blocks-found={st['bad_found']} list={st['bad_list']}")
+        rep.log(f"write: written={st['written']} skipped={st['skipped']} retried={st['retried']} "
+                f"ecc-fixed={st['ecc_fixed']} steps={st['steps']}")
+        fcode, name = DEVICE_V7_ERROR_CODES.get(st["error"], ("F000", "UNKNOWN")) if valid_hdr else ("F000", "UNKNOWN")
+        rep.log(f"result: state={st['state']} error={st['error']} [{fcode}] {name}")
+        if not ok:
+            e = FlashError(
+                f"flash result UNKNOWN or FAILED (device result [{fcode}] {name}, "
+                f"state={st['state']} error={st['error']} detail=0x{st['detail']:x})",
+                code="E310", action=RECOVERABLE if completed[0] else WAIT_THEN_RECOVER_V7)
+            e.verdict = st
+            raise e
+
+        rep.ok("flash verified OK")
+        return {
+            "magic": st["magic"],
+            "start_block": basegate.MTD2_FIRST,
+            "nlogblocks": nblocks,
+            "done": st["done"],
+            "skipped": st["skipped"],
+            "written": st["written"],
+            "result": basegate.E_OK,
+            "retried": st["retried"],
+            "ecc_fixed": st["ecc_fixed"],
+            "bad_found": st["bad_found"],
+            "bad_list": st["bad_list"],
+            "nand_id": st["nand_id"],
+            "nand_name": st["nand_name"],
+            "final_sha": st["final_sha"],
+            "gate": st,
+        }
+    finally:
+        internal_log = os.path.join(tmp, "flash.log")
+        if not log_path and os.path.exists(internal_log):
+            try:
+                fd, kept = tempfile.mkstemp(prefix="diskos-flash-", suffix=".log")
+                with os.fdopen(fd, "wb") as out, open(internal_log, "rb") as src:
+                    shutil.copyfileobj(src, out)
+                rep.log(f"flash log saved to {kept}")
+            except OSError:
+                pass
+        if platform_probe.host()[0] == "windows" and not completed[0]:
+            rep.log(f"Windows flash evidence retained: {tmp}; do not resume a partial transfer")
+        else:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _flash_command(usbboot, spl, writer, image_path, plan, poison, dbg):
@@ -416,7 +717,7 @@ def _flash(image_path, target_ver, log_path, rep, launched, completed):
     image_path = os.path.abspath(image_path)
 
     usbboot = bundle.native("usbboot")
-    writer = bundle.native(WRITER_NAME)
+    writer = bundle.native(WRITER_V6_NAME)
     spl = bundle.native("disc_spl_lpddr3.bin")
 
     # PRE-WRITE capacity gate: refuse a truncating writer before it touches the NAND (the post-write

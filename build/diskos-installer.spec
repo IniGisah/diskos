@@ -126,7 +126,7 @@ if _os == "windows":
 # EXPLICIT allowlists: only these files are bundled. Anything else lying in vendor/<tag>/ or payload/
 # (backups, scratch tools such as diskos-prefstat, keys) can never be picked up by a directory listing.
 _required_native = ["usbboot", "mksquashfs", "unsquashfs",
-                    "my_write6_dram.bin", "disc_spl_lpddr3.bin"]
+                    "my_write7_dram.bin", "disc_spl_lpddr3.bin"]
 if _os == "windows":
     _required_native = [n + ".exe" if not n.endswith(".bin") else n for n in _required_native]
     _required_native += ["bind_winusb.exe", "msys-2.0.dll", "MANIFEST.txt"]

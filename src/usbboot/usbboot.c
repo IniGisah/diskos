@@ -621,6 +621,146 @@ static void bulk_transfer(void *data, int length, unsigned char endpoint)
             endpoint, total, BULK_BYTES, (unsigned long long)(monotonic_ms() - start));
 }
 
+/* Async pipelined bulk OUT for high-speed image upload (4 x 256 KiB in flight). */
+#define PIPE_CHUNK (256 * 1024)
+#define PIPE_IN_FLIGHT 4
+#define PIPE_STALL_MS 60000
+
+typedef void (*pipe_progress_fn)(size_t sent, size_t total, void *ctx);
+
+struct pipe_state {
+    size_t total;
+    size_t sent;
+    int in_flight;
+    int failed;
+    int fail_status;
+    uint64_t last_activity;
+    pipe_progress_fn cb;
+    void *cb_ctx;
+    uint64_t last_cb_ms;
+    size_t last_cb_sent;
+};
+
+struct pipe_slot {
+    struct libusb_transfer *xfr;
+    struct pipe_state *st;
+    bool active;
+    int expected_len;
+};
+
+static void LIBUSB_CALL pipe_bulk_cb(struct libusb_transfer *xfr)
+{
+    struct pipe_slot *slot = (struct pipe_slot *)xfr->user_data;
+    struct pipe_state *st = slot->st;
+    slot->active = false;
+    st->in_flight--;
+    st->last_activity = monotonic_ms();
+    if(xfr->status != LIBUSB_TRANSFER_COMPLETED || xfr->actual_length != slot->expected_len) {
+        if(!st->failed) {
+            st->failed = 1;
+            st->fail_status = (int)xfr->status;
+        }
+        return;
+    }
+    st->sent += (size_t)xfr->actual_length;
+    if(st->cb) {
+        uint64_t now = st->last_activity;
+        if(st->sent == st->total || now - st->last_cb_ms >= 200 || st->sent - st->last_cb_sent >= (1u << 20)) {
+            st->last_cb_ms = now;
+            st->last_cb_sent = st->sent;
+            st->cb(st->sent, st->total, st->cb_ctx);
+        }
+    }
+}
+
+static void bulk_transfer_out_pipelined(const void *data, size_t length, pipe_progress_fn cb, void *ctx)
+{
+    if(length == 0) return;
+    struct pipe_state st;
+    memset(&st, 0, sizeof(st));
+    st.total = length;
+    st.last_activity = monotonic_ms();
+    st.last_cb_ms = st.last_activity;
+    st.cb = cb;
+    st.cb_ctx = ctx;
+
+    struct pipe_slot slots[PIPE_IN_FLIGHT];
+    memset(slots, 0, sizeof(slots));
+    for(int i = 0; i < PIPE_IN_FLIGHT; i++) {
+        slots[i].xfr = libusb_alloc_transfer(0);
+        slots[i].st = &st;
+        if(!slots[i].xfr) {
+            for(int j = 0; j < i; j++) libusb_free_transfer(slots[j].xfr);
+            die("Cannot allocate USB bulk transfer");
+        }
+    }
+
+    size_t offset = 0;
+    bool cancelled = false;
+    uint64_t drain_deadline = 0;
+    while(offset < length || st.in_flight > 0) {
+        if(!st.failed && !cancelled) {
+            for(int i = 0; i < PIPE_IN_FLIGHT && offset < length; i++) {
+                if(slots[i].active) continue;
+                size_t rem = length - offset;
+                int chunk = rem > PIPE_CHUNK ? PIPE_CHUNK : (int)rem;
+                slots[i].expected_len = chunk;
+                slots[i].active = true;
+                st.in_flight++;
+                libusb_fill_bulk_transfer(slots[i].xfr, g_usb_dev, LIBUSB_ENDPOINT_OUT | 1,
+                    (unsigned char *)data + offset, chunk, pipe_bulk_cb, &slots[i], PIPE_STALL_MS);
+                int r = libusb_submit_transfer(slots[i].xfr);
+                if(r != 0) {
+                    slots[i].active = false;
+                    st.in_flight--;
+                    st.failed = 1;
+                    st.fail_status = r;
+                    break;
+                }
+                offset += (size_t)chunk;
+            }
+        }
+        if(st.in_flight == 0) break;
+
+        uint64_t now = monotonic_ms();
+        if(!cancelled && (st.failed || now - st.last_activity >= PIPE_STALL_MS)) {
+            if(!st.failed) {
+                st.failed = 1;
+                st.fail_status = LIBUSB_TRANSFER_TIMED_OUT;
+            }
+            for(int i = 0; i < PIPE_IN_FLIGHT; i++) {
+                if(slots[i].active) libusb_cancel_transfer(slots[i].xfr);
+            }
+            cancelled = true;
+            drain_deadline = now + 5000;
+        }
+        if(cancelled && monotonic_ms() >= drain_deadline) break;
+
+        struct timeval tv = {0, 200000};
+        int r = libusb_handle_events_timeout_completed(NULL, &tv, NULL);
+        if(r < 0 && r != LIBUSB_ERROR_INTERRUPTED) {
+            st.failed = 1;
+            if(!cancelled) {
+                for(int i = 0; i < PIPE_IN_FLIGHT; i++) {
+                    if(slots[i].active) libusb_cancel_transfer(slots[i].xfr);
+                }
+                cancelled = true;
+                drain_deadline = monotonic_ms() + 5000;
+            } else {
+                break;
+            }
+        }
+    }
+
+    for(int i = 0; i < PIPE_IN_FLIGHT; i++) {
+        if(slots[i].xfr) libusb_free_transfer(slots[i].xfr);
+    }
+    if(st.failed || st.sent != length) {
+        die("Pipelined bulk OUT failed at %llu/%llu (status=%d)",
+            (unsigned long long)st.sent, (unsigned long long)length, st.fail_status);
+    }
+}
+
 void bulk_transfer_in(void *data, int length)
 {
     bulk_transfer(data, length, LIBUSB_ENDPOINT_IN | 1);
@@ -1086,6 +1226,7 @@ Advanced options:\n\
   --flush-caches     Flush device CPU caches\n\
   --renumerate       Close and re-open the USB device\n\
   --wait <time>      Wait for <time> seconds\n\
+  --flash-session    Run stepwise v7 mask-ROM flash/probe session\n\
   -v, --verbose      Be verbose\n\
 \n\
 Known CPU types and default stage1/stage2 binary settings:\n");
@@ -1102,15 +1243,268 @@ Known CPU types and default stage1/stage2 binary settings:\n");
     exit(1);
 }
 
+static uint32_t read_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static unsigned char *read_file_exact(const char *path, size_t *out_len, size_t limit_bytes)
+{
+    FILE *f = fopen(path, "rb");
+    if(!f) die("Can't open file '%s' for reading", path);
+    if(fseek(f, 0, SEEK_END) != 0) die("Can't seek file '%s'", path);
+    long sz = ftell(f);
+    if(sz < 0) die("Can't size file '%s'", path);
+    if(fseek(f, 0, SEEK_SET) != 0) die("Can't rewind file '%s'", path);
+    size_t want = limit_bytes ? limit_bytes : (size_t)sz;
+    if(want > (size_t)sz) die("File '%s' too small (%ld < %llu)", path, sz, (unsigned long long)want);
+    unsigned char *buf = malloc(want ? want : 1);
+    if(!buf) die("Out of memory reading '%s' (%llu bytes)", path, (unsigned long long)want);
+    if(want > 0 && fread(buf, 1, want, f) != want) die("Error reading '%s'", path);
+    fclose(f);
+    *out_len = want;
+    return buf;
+}
+
+static void jz_cpu_info_read(char *out9, unsigned int timeout_ms)
+{
+    ensure_usb();
+    uint8_t buf[9];
+    int ret = libusb_control_transfer(g_usb_dev,
+        LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
+        VR_GET_CPU_INFO, 0, 0, buf, 8, timeout_ms);
+    if(ret < 5 || ret > 8)
+        die("Can't get CPU info: %d", ret);
+    buf[ret] = 0;
+    memcpy(out9, buf, (size_t)ret + 1);
+}
+
+/* After PROGRAM_START1 into stepwise code: ONE request left pending until the ROM answers.
+ * Never poll with short timeouts: cancelling requests wedges the X2000 mask-ROM USB stack. */
+static void jz_wait_ready(unsigned int timeout_ms)
+{
+    ensure_usb();
+    int ret = libusb_control_transfer(g_usb_dev,
+        LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE,
+        VR_SET_DATA_ADDRESS, 0, 0, NULL, 0, timeout_ms);
+    if(ret != 0)
+        die("Device did not return from writer step (err=%d, timeout=%ums)", ret, timeout_ms);
+}
+
+static void jz_mem_write(uint32_t addr, const void *buf, size_t len, bool pipelined,
+                         pipe_progress_fn cb, void *ctx)
+{
+    jz_set_data_address(addr);
+    jz_set_data_length((unsigned long)len);
+    if(pipelined)
+        bulk_transfer_out_pipelined(buf, len, cb, ctx);
+    else
+        bulk_transfer_out((void *)buf, (int)len);
+}
+
+static void jz_mem_read(uint32_t addr, void *buf, size_t len)
+{
+    jz_set_data_address(addr);
+    jz_set_data_length((unsigned long)len);
+    size_t got = 0;
+    unsigned char *dst = (unsigned char *)buf;
+    unsigned char *tmp = malloc(PIPE_CHUNK + 512u);
+    if(!tmp) die("Out of memory in jz_mem_read");
+    while(got < len) {
+        size_t want = len - got;
+        if(want > PIPE_CHUNK) want = PIPE_CHUNK;
+        size_t req = (want + 511u) & ~511u;
+        int xfered = 0;
+        int ret = libusb_bulk_transfer(g_usb_dev, LIBUSB_ENDPOINT_IN | 1, tmp, (int)req, &xfered, 10000);
+        if(ret != 0 || xfered <= 0) {
+            free(tmp);
+            die("Bulk IN failed at %llu/%llu (addr=0x%08x, ret=%d, xfered=%d)",
+                (unsigned long long)got, (unsigned long long)len, addr, ret, xfered);
+        }
+        size_t take = (size_t)xfered;
+        if(take > want) take = want;
+        memcpy(dst + got, tmp, take);
+        got += take;
+    }
+    free(tmp);
+}
+
+static void jz_mem_write_verified(uint32_t addr, const void *buf, size_t len, const char *label)
+{
+    jz_mem_write(addr, buf, len, false, NULL, NULL);
+    unsigned char *rb = malloc(len ? len : 1);
+    if(!rb) die("Out of memory verifying %s", label);
+    jz_mem_read(addr, rb, len);
+    if(len > 0 && memcmp(rb, buf, len) != 0) {
+        free(rb);
+        die("Upload readback mismatch for %s at 0x%08x", label, addr);
+    }
+    free(rb);
+}
+
+static void emit_progress(FILE *pf, const char *fmt, ...)
+{
+    if(!pf) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(pf, fmt, ap);
+    va_end(ap);
+    fputc('\n', pf);
+    fflush(pf);
+}
+
+struct upload_prog_ctx {
+    FILE *pf;
+};
+
+static void on_upload_progress(size_t sent, size_t total, void *ctx)
+{
+    struct upload_prog_ctx *uc = (struct upload_prog_ctx *)ctx;
+    emit_progress(uc->pf, "{\"event\":\"upload\",\"sent\":%llu,\"total\":%llu}",
+                  (unsigned long long)sent, (unsigned long long)total);
+}
+
+static void run_flash_session(const char *spl_path, const char *writer_path,
+                              const char *plan_path, const char *image_path,
+                              size_t image_bytes, const char *status_out,
+                              const char *progress_out)
+{
+    if(!spl_path || !writer_path || !plan_path || !status_out)
+        die("--flash-session requires --spl, --writer, --plan, and --status-out");
+
+    size_t spl_len = 0, writer_len = 0, plan_len = 0, image_len = 0;
+    unsigned char *spl = read_file_exact(spl_path, &spl_len, 0);
+    unsigned char *writer = read_file_exact(writer_path, &writer_len, 0);
+    unsigned char *plan = read_file_exact(plan_path, &plan_len, 0);
+    if(plan_len != 256)
+        die("Invalid plan size %llu (expected 256)", (unsigned long long)plan_len);
+    uint32_t plan_cmd = read_le32(plan + 12);
+    uint32_t plan_nblocks = read_le32(plan + 16);
+    unsigned char *image = NULL;
+    if(plan_cmd == 2 || plan_cmd == 3) {
+        if(!image_path) die("Plan requires --image");
+        size_t need = (size_t)plan_nblocks * 131072u;
+        if(image_bytes && image_bytes != need)
+            die("--image-bytes (%llu) does not match plan nblocks*128K (%llu)",
+                (unsigned long long)image_bytes, (unsigned long long)need);
+        image = read_file_exact(image_path, &image_len, need);
+    }
+
+    FILE *pf = NULL;
+    if(progress_out) {
+        pf = fopen(progress_out, "w");
+        if(!pf) die("Can't open progress file '%s' for writing", progress_out);
+    }
+
+    ensure_usb();
+    char cpu[9];
+    jz_cpu_info_read(cpu, 2000);
+    if(strncmp(cpu, "X2000", 5) != 0)
+        die("Unexpected CPU '%s' (expected X2000)", cpu);
+    emit_progress(pf, "{\"event\":\"spl_start\"}");
+
+    /* Stage 1: SPL DRAM bring-up */
+    jz_mem_write_verified(0xb2401000u, spl, spl_len, "spl");
+    jz_program_start1(0xb2401800u);
+    jz_cpu_info_read(cpu, 15000);
+
+    uint8_t diag_raw[20];
+    jz_mem_read(0xb24017c0u, diag_raw, sizeof(diag_raw));
+    uint32_t diag_magic = read_le32(diag_raw);
+    uint32_t diag_stage = read_le32(diag_raw + 4);
+    uint32_t diag_fail_id = read_le32(diag_raw + 8);
+    uint32_t diag_fail_st = read_le32(diag_raw + 12);
+    uint32_t diag_fails = read_le32(diag_raw + 16);
+    if(diag_magic == 0xD1A6C0DEu && diag_fails != 0) {
+        die("SPL DRAM init failed: stage=%u fail_id=%u status=0x%x fails=%u",
+            diag_stage, diag_fail_id, diag_fail_st, diag_fails);
+    }
+    emit_progress(pf, "{\"event\":\"spl_ok\",\"stage\":%u}", diag_stage);
+
+    /* Stage 2: clear status/state, upload & verify writer + plan, flush caches */
+    {
+        unsigned char *zeros = calloc(1, 32768);
+        if(!zeros) die("Out of memory");
+        jz_mem_write(0xa0a00000u, zeros, 32768, false, NULL, NULL);
+        free(zeros);
+    }
+    jz_mem_write_verified(0xa0c00000u, writer, writer_len, "writer");
+    jz_mem_write_verified(0xa0b00000u, plan, plan_len, "plan");
+    jz_flush_caches();
+
+    bool uploaded = false;
+    uint32_t final_state = 0;
+    for(int iter = 0; iter < 4096; iter++) {
+        uint8_t sraw[256];
+        jz_mem_read(0xa0a00000u, sraw, sizeof(sraw));
+        uint32_t state   = read_le32(sraw + 2 * 4);
+        uint32_t err     = read_le32(sraw + 3 * 4);
+        uint32_t detail  = read_le32(sraw + 4 * 4);
+        uint32_t steps   = read_le32(sraw + 5 * 4);
+        uint32_t erased  = read_le32(sraw + 6 * 4);
+        uint32_t done    = read_le32(sraw + 14 * 4);
+        uint32_t written = read_le32(sraw + 15 * 4);
+        uint32_t skipped = read_le32(sraw + 16 * 4);
+        uint32_t retried = read_le32(sraw + 17 * 4);
+        uint32_t hashed  = read_le32(sraw + 21 * 4);
+        uint32_t total   = read_le32(sraw + 22 * 4);
+        emit_progress(pf,
+            "{\"event\":\"step\",\"state\":%u,\"error\":%u,\"detail\":%u,\"steps\":%u,"
+            "\"erased\":%u,\"done\":%u,\"written\":%u,\"skipped\":%u,\"retried\":%u,"
+            "\"hashed\":%u,\"total\":%u}",
+            state, err, detail, steps, erased, done, written, skipped, retried, hashed, total);
+        final_state = state;
+        if(state == 6 || state == 15) break;
+        if(state == 2 && !uploaded) {
+            if(!image) die("Writer reached ST_IMAGE without --image");
+            emit_progress(pf, "{\"event\":\"upload_start\",\"total\":%llu}", (unsigned long long)image_len);
+            struct upload_prog_ctx uc = { pf };
+            jz_mem_write(0xa1000000u, image, image_len, true, on_upload_progress, &uc);
+            emit_progress(pf, "{\"event\":\"upload_done\",\"sent\":%llu,\"total\":%llu}",
+                          (unsigned long long)image_len, (unsigned long long)image_len);
+            uploaded = true;
+        }
+        jz_program_start1(0xa0c00000u);
+        jz_wait_ready(180000u);
+    }
+    if(final_state != 6 && final_state != 15)
+        die("Writer did not terminate within step limit (last state=%u)", final_state);
+
+    size_t out_len = (plan_cmd == 1) ? 16384u : 512u;
+    unsigned char *full_status = malloc(out_len);
+    if(!full_status) die("Out of memory");
+    jz_mem_read(0xa0a00000u, full_status, out_len);
+
+    char *tmp_out = malloc(strlen(status_out) + 5);
+    if(!tmp_out) die("Out of memory");
+    sprintf(tmp_out, "%s.tmp", status_out);
+    FILE *sf = fopen(tmp_out, "wb");
+    if(!sf) die("Can't open status file '%s' for writing", tmp_out);
+    if(fwrite(full_status, 1, out_len, sf) != out_len || fclose(sf) != 0)
+        die("Error writing status file '%s'", tmp_out);
+    if(rename(tmp_out, status_out) != 0) {
+        remove(status_out);
+        if(rename(tmp_out, status_out) != 0)
+            die("Error finalizing status file '%s'", status_out);
+    }
+    emit_progress(pf, "{\"event\":\"finished\",\"state\":%u}", final_state);
+
+    free(tmp_out);
+    free(full_status);
+    if(pf) fclose(pf);
+    free(image);
+    free(plan);
+    free(writer);
+    free(spl);
+}
+
 void cleanup()
 {
-    /* KNOWN, ACCEPTED (beta): the condition is inverted - it should be `if(g_usb_dev != NULL)` - so an
-     * open handle is not closed here. This is a harmless PROCESS-EXIT resource leak only (usbboot is a
-     * one-shot; the kernel reclaims the handle on exit), not a flashing/data-safety issue. It is left
-     * as-is so the shipped source keeps corresponding to the device-verified binary; a fix will land
-     * the next time the flash tool is rebuilt and re-qualified on hardware. */
-    if(g_usb_dev == NULL)
+    if(g_usb_dev != NULL) {
+        libusb_release_interface(g_usb_dev, 0);
         libusb_close(g_usb_dev);
+        g_usb_dev = NULL;
+    }
     libusb_exit(NULL);
 }
 
@@ -1136,7 +1530,8 @@ int main(int argc, char* argv[])
         OPT_CPUINFO,
         OPT_START1, OPT_START2, OPT_FLUSH_CACHES,
         OPT_RENUMERATE, OPT_WAIT, OPT_SWAP_OTA, OPT_OBSERVE_STAGE1, OPT_OBSERVE_START1,
-	OPT_FORCE_SWAP_OTA, OPT_DUMP_PARITION, OPT_MED, OPT_CFG1, OPT_CFG2, OPT_OPS, OPT_HS, OPT_PROBE, OPT_STRCMD
+	OPT_FORCE_SWAP_OTA, OPT_DUMP_PARITION, OPT_MED, OPT_CFG1, OPT_CFG2, OPT_OPS, OPT_HS, OPT_PROBE, OPT_STRCMD,
+        OPT_FLASH_SESSION, OPT_SPL, OPT_WRITER, OPT_PLAN, OPT_IMAGE, OPT_IMAGE_BYTES, OPT_STATUS_OUT, OPT_PROGRESS_OUT
     };
 
     static const struct option long_options[] = {
@@ -1170,6 +1565,14 @@ int main(int argc, char* argv[])
         {"strcmd", no_argument, 0, OPT_STRCMD},
         {"cfg1", required_argument, 0, OPT_CFG1},
         {"cfg2", required_argument, 0, OPT_CFG2},
+        {"flash-session", no_argument, 0, OPT_FLASH_SESSION},
+        {"spl", required_argument, 0, OPT_SPL},
+        {"writer", required_argument, 0, OPT_WRITER},
+        {"plan", required_argument, 0, OPT_PLAN},
+        {"image", required_argument, 0, OPT_IMAGE},
+        {"image-bytes", required_argument, 0, OPT_IMAGE_BYTES},
+        {"status-out", required_argument, 0, OPT_STATUS_OUT},
+        {"progress-out", required_argument, 0, OPT_PROGRESS_OUT},
         {"help", no_argument, 0, 'h'},
         {"verbose", no_argument, 0, 'v'},
         {0, 0, 0, 0}
@@ -1179,6 +1582,10 @@ int main(int argc, char* argv[])
     int data_length = -1;
     uint32_t partition_offset = 0;
     uint32_t partition_size = 0;
+    bool flash_session = false;
+    const char *fs_spl = NULL, *fs_writer = NULL, *fs_plan = NULL;
+    const char *fs_image = NULL, *fs_status_out = NULL, *fs_progress_out = NULL;
+    size_t fs_image_bytes = 0;
     while((opt = getopt_long(argc, argv, "bhvc:1:2:a:l:s:o:u:d:", long_options, NULL)) != -1) {
         unsigned long param;
         char* end;
@@ -1299,6 +1706,20 @@ int main(int argc, char* argv[])
             break;
         case OPT_CFG1: g_cfg1 = optarg; break;
         case OPT_CFG2: g_cfg2 = optarg; break;
+        case OPT_FLASH_SESSION: flash_session = true; break;
+        case OPT_SPL: fs_spl = optarg; break;
+        case OPT_WRITER: fs_writer = optarg; break;
+        case OPT_PLAN: fs_plan = optarg; break;
+        case OPT_IMAGE: fs_image = optarg; break;
+        case OPT_IMAGE_BYTES: {
+            char *eb = NULL;
+            unsigned long v = strtoul(optarg, &eb, 0);
+            if(!optarg[0] || *eb) die("Invalid --image-bytes '%s'", optarg);
+            fs_image_bytes = (size_t)v;
+            break;
+        }
+        case OPT_STATUS_OUT: fs_status_out = optarg; break;
+        case OPT_PROGRESS_OUT: fs_progress_out = optarg; break;
         case OPT_SWAP_OTA:
             verbose("Swapping OTA between kernel/kernel2");
 	    swap_ota_partition(false);
@@ -1326,6 +1747,9 @@ int main(int argc, char* argv[])
 
     if(optind != argc)
         die("Extra arguments on command line");
+
+    if(flash_session)
+        run_flash_session(fs_spl, fs_writer, fs_plan, fs_image, fs_image_bytes, fs_status_out, fs_progress_out);
 
     return 0;
 }

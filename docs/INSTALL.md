@@ -131,9 +131,9 @@ After setup, verify everything with `./diskos-installer doctor` and run commands
    the firmware and actual USB access before flashing.
 5. Select **Install diskOS...**. After building the image, the installer shows a confirmation
    screen. Tick **I understand and will keep the USB cable connected until it finishes.**, then
-   select **Begin flash (~20 min)**. The run screen shows elapsed time and progress; **Details**
+   select **Begin flash (~6 min)**. The run screen shows elapsed time and progress; **Details**
    opens the log. Do not disconnect the cable or let the host sleep. The result screen gives
-   the next step; an unknown flash result requires the 25-minute wait described below.
+   the next step; an unknown or interrupted flash result uses the mask-ROM recovery flow described below.
 6. After verification succeeds, power-cycle the device. diskOS is embedded in the flashed image and
    installs on first boot; no microSD installation step is needed.
 
@@ -279,14 +279,14 @@ will not boot. Follow [RECOVERY.txt](../RECOVERY.txt), also included in the Wind
 | E144 / E145 | The backup record disagrees with the image or is damaged. Preserve the state folder and restore with the matching official firmware ZIP. |
 | E201-E226 | Firmware extraction or validation failed, or a required payload is unsuitable. Use the matching unmodified supported official ZIP and complete package. Do not bypass a version or hash refusal; keep the specific message if it persists. |
 | E230-E250 | Image construction or validation failed. Follow the specific message; use the standard Public variant and complete package. Do not flash an image that failed validation. |
-| E301 / E302 / E303 / E321 | The flash result is unknown or timed out. Follow the 25-minute wait and recovery steps above. |
+| E301 / E302 / E303 / E321 | The flash result is unknown or timed out. Follow the recovery steps above (unplug USB, hold Power ~6 seconds, re-enter mask-ROM, and retry or restore stock). |
 | E304 | Flashing could not start; nothing was sent to the Disc. Fix the problem shown in the message before retrying. |
-| E310 | Verification failed or the writer returned an unknown result. If completion is uncertain, follow the 25-minute wait first; then restore the complete stock image. |
+| E310 | Verification failed or the writer returned an unknown result. Return to mask-ROM and restore the complete stock image (or retry the flash). |
 | E311 | The writer reported the wrong capacity after flashing. Treat the image as incomplete; restore using a complete matching installer package. |
-| E320 | The firmware base gate refused before writing. Read the full reason and follow the matching F201-F211 action in [RECOVERY.txt](../RECOVERY.txt); a NAND-state refusal requires a full power-off and fresh mask-ROM entry. |
-| F000 | The device result is unknown. Follow the 25-minute wait and recovery steps above. |
-| F101-F106 | The writer stopped with a flash-memory error. Return to mask-ROM mode and restore the complete stock image; keep the log if it fails again. |
-| F201-F211 | The writer refused before writing. Follow the specific code in [RECOVERY.txt](../RECOVERY.txt): firmware mismatch, damaged plan, NAND state, and unreadable partitions need different actions. Never bypass the gate. |
+| E320 | The firmware base gate refused before writing. Read the full reason and follow the matching F201-F212 action in [RECOVERY.txt](../RECOVERY.txt); a NAND-state refusal requires a full power-off and fresh mask-ROM entry. |
+| F000 | The device result is unknown. Follow the recovery steps above (unplug USB, hold Power ~6 seconds, re-enter mask-ROM, and retry or restore stock). |
+| F101-F108 | The writer stopped with a flash-memory or verification error (`F107`: final readback SHA-256 mismatch; `F108`: unexpected writer state). Return to mask-ROM mode and restore the complete stock image; keep the log if it fails again. |
+| F201-F212 | The writer refused before writing (`F212`: unsupported SPI-NAND chip ID). Follow the specific code in [RECOVERY.txt](../RECOVERY.txt): firmware mismatch, damaged plan, NAND state, unsupported NAND chip, and unreadable partitions need different actions. Never bypass the gate. |
 
 ### Restore stock on Windows
 
@@ -295,7 +295,7 @@ the screen stays black. Read the Ready checklist and select **Restore stock firm
 The restore screen checks the saved stock image when you request restore. A usable image needs
 no download. If it is missing or fails validation, choose the Disc's version and use **Get firmware**
 or **Browse...** to rebuild it. On the confirmation screen, tick the acknowledgement and select
-**Begin flash (~20 min)**. The installer verifies the saved stock image before writing. Keep the
+**Begin flash (~6 min)**. The installer verifies the saved stock image before writing. Keep the
 computer awake and wait for successful verification before power-cycling the Disc.
 Restoring replaces the Disc's system software with FiiO's stock firmware and deactivates diskOS.
 It is not a factory wipe: stored data and inactive diskOS files under `/usr/data` remain,

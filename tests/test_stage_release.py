@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
-from diskos_installer.errors import DEVICE_RESULT_CODES
+from diskos_installer.errors import DEVICE_RESULT_CODES, DEVICE_V7_ERROR_CODES
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = (ROOT / 'build/stage-release.sh').read_text()
 SOURCE_COMMIT = 'a' * 40
@@ -51,9 +51,9 @@ class StageRelease(unittest.TestCase):
         self.env['FAKE_EXPORT'] = str(self.export)
         self.vendor = self.root / 'vendor/windows-x86_64'
         self.vendor.mkdir()
-        for name in NATIVE + ['my_write6_dram.bin', 'disc_spl_lpddr3.bin']:
+        for name in NATIVE + ['my_write7_dram.bin', 'disc_spl_lpddr3.bin']:
             (self.vendor / name).write_bytes(('native ' + name).encode())
-        for name in ('my_write6_dram.bin', 'disc_spl_lpddr3.bin'):
+        for name in ('my_write7_dram.bin', 'disc_spl_lpddr3.bin'):
             shutil.copyfile(self.export / 'flash' / name, self.vendor / name)
         text = 'Input SHA256 (paths relative to installer):\n'
         text += ''.join(sha(self.export / n) + '  ' + n + '\n' for n in INPUTS)
@@ -107,7 +107,7 @@ class StageRelease(unittest.TestCase):
         self.assertIn('archive --format=tar ' + SOURCE_COMMIT,
                       Path(self.env['FAKE_GIT_LOG']).read_text())
     def test_device_copy_must_match_committed_flash_blob(self):
-        for name in ('my_write6_dram.bin', 'disc_spl_lpddr3.bin'):
+        for name in ('my_write7_dram.bin', 'disc_spl_lpddr3.bin'):
             with self.subTest(name=name):
                 path = self.vendor / name
                 original = path.read_bytes()
@@ -120,7 +120,7 @@ class StageRelease(unittest.TestCase):
                 self.assertEqual(list(self.rel.iterdir()), [])
 
     def test_matching_zip_and_vendor_corruption_still_refused(self):
-        name = 'my_write6_dram.bin'
+        name = 'my_write7_dram.bin'
         bad = b'wrong device input'
         (self.vendor / name).write_bytes(bad)
         with zipfile.ZipFile(self.zip) as package:
@@ -240,9 +240,9 @@ class StageRelease(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('linux_fixture', ROOT / 'tests/test_usbboot_manifest.py')
         fixtures = importlib.util.module_from_spec(spec); spec.loader.exec_module(fixtures)
         vendor = self.root / 'vendor/linux-x86_64'; vendor.mkdir()
-        for name in 'usbboot mksquashfs unsquashfs my_write6_dram.bin disc_spl_lpddr3.bin'.split():
+        for name in 'usbboot mksquashfs unsquashfs my_write7_dram.bin disc_spl_lpddr3.bin'.split():
             (vendor / name).write_bytes(b'static fixture')
-        for name in ('my_write6_dram.bin', 'disc_spl_lpddr3.bin'):
+        for name in ('my_write7_dram.bin', 'disc_spl_lpddr3.bin'):
             shutil.copyfile(self.export / 'flash' / name, vendor / name)
         record = fixtures.fixture(self.export, vendor)
         shutil.copyfile(ROOT / 'build/usbboot_manifest.py', self.root / 'build/usbboot_manifest.py')
@@ -299,7 +299,8 @@ class RecoveryInstructions(unittest.TestCase):
     def test_base_gate_codes_have_distinct_actions(self):
         text = (ROOT / 'RECOVERY.txt').read_text(encoding='ascii')
         bullets = text.split('\n- ')
-        gate_codes = {code for code, _ in DEVICE_RESULT_CODES.values() if code.startswith('F2')}
+        gate_codes = {code for code, _ in (*DEVICE_RESULT_CODES.values(), *DEVICE_V7_ERROR_CODES.values())
+                      if code.startswith('F2')}
         documented = set(re.findall(r'\bF2\d\d\b', text))
         self.assertEqual(documented, gate_codes)
         for code in gate_codes:
@@ -314,6 +315,8 @@ class RecoveryInstructions(unittest.TestCase):
                 elif code == 'F204':
                     self.assertIn('fully off', bullet)
                     self.assertIn('fresh mask-ROM', bullet)
+                elif code == 'F212':
+                    self.assertIn('nothing was written', bullet)
                 else:
                     self.assertIn('get help', bullet)
                     self.assertIn('Never bypass', bullet)

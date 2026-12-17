@@ -20,9 +20,11 @@ def validate_command(cmd):
             or not os.path.isabs(cmd[0])
             or os.path.basename(cmd[0]).lower() != "usbboot.exe"):
         raise ValueError("expected an absolute usbboot.exe path and string arguments")
-    flags = {"-v", "--help"}
+    flags = {"-v", "--help", "--flash-session"}
     values = {"--cpu", "--stage1", "--wait", "--addr", "--download",
-              "--start1", "--length", "--upload"}
+              "--start1", "--length", "--upload",
+              "--spl", "--writer", "--plan", "--image", "--image-bytes",
+              "--status-out", "--progress-out"}
     i = 1
     while i < len(cmd):
         option = cmd[i]
@@ -32,7 +34,9 @@ def validate_command(cmd):
             value = cmd[i + 1]
             if option == "--cpu":
                 valid = value == "x2000"
-            elif option in {"--stage1", "--download", "--upload"}:
+            elif option in {"--stage1", "--download", "--upload",
+                            "--spl", "--writer", "--plan", "--image",
+                            "--status-out", "--progress-out"}:
                 valid = os.path.isabs(value)
             else:
                 try:
@@ -210,6 +214,42 @@ def authorized_command(request):
     if cmd[0] != tool:
         raise ValueError("caller executable is not the bundled usbboot")
     target = request["target"]
+    v7_sha = flasher._active_v7_sha256()
+    if v7_sha and "--flash-session" in cmd:
+        if target not in basegate.CATALOGUE or len(cmd) != 19:
+            raise ValueError("not a supported v7 flash operation")
+        spl_p, writer_p, plan_p = cmd[6], cmd[8], cmd[10]
+        status_p, prog_p = cmd[12], cmd[14]
+        image_p = cmd[16]
+        for p in (spl_p, writer_p, plan_p, image_p):
+            checked_path(p)
+        root = os.path.dirname(plan_p)
+        checked_path(root)
+        if [plan_p, status_p, prog_p] != [os.path.join(root, n) for n in ("plan.bin", "status.bin", "progress.jsonl")]:
+            raise ValueError("invalid v7 flash workspace")
+        if os.path.lexists(status_p) or os.path.lexists(prog_p):
+            raise ValueError("status/progress outputs must be new files")
+        writer = checked_path(bundle.native(flasher.WRITER_V7_NAME), bundle.resource_root())
+        spl = checked_path(bundle.native("disc_spl_lpddr3.bin"), bundle.resource_root())
+        if spl_p != spl or writer_p != writer:
+            raise ValueError("spl or writer path differs from bundled tool")
+        desc = flasher._writer_v7_descriptor(writer, expected_sha=v7_sha)
+        if desc is None:
+            raise ValueError("v7 writer identity or descriptor is invalid")
+        nblocks, trimmed_bytes = basegate.trimmed_block_count(image_p)
+        if nblocks > desc[0]:
+            raise ValueError("image exceeds v7 writer capacity")
+        expected = flasher._flash_v7_command(tool, spl, writer, plan_p, status_p, prog_p,
+                                             image_path=image_p, image_bytes=trimmed_bytes)
+        if cmd != expected:
+            raise ValueError("arguments differ from the authorized v7 flash recipe")
+        expected_plan, _, _ = basegate.build_plan_v2(target, image_p, nblocks=nblocks)
+        with open(plan_p, "rb") as f:
+            if f.read() != expected_plan:
+                raise ValueError("v7 plan does not bind this image and firmware base")
+        with flasher.windows_dev_flash(request["dev_requested"]):
+            flasher.preflight(image_p)
+        return expected, env
     if target not in basegate.CATALOGUE or len(cmd) != 34:
         raise ValueError("not a supported flash operation")
     image, plan, poison, dbg = cmd[15], cmd[19], cmd[23], cmd[33]

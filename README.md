@@ -245,7 +245,7 @@ bash vendor/setup-macos.sh
 1. **Check your Disc's current firmware version** first (in stock UI: **Settings > System Settings > About device**; in diskOS: **Settings > Device > Device Info > Firmware**). In the installer, select that **exact** version and click **Get firmware**.
 2. **Power off the Disc** completely.
 3. **Hold Volume Down** and connect the USB-C cable directly to your computer (avoid unpowered hubs). The screen stays black; the device is now in Ingenic mask-ROM mode (`a108:eaef`).
-4. In the installer, verify the Ready checklist, click **Install diskOS...**, tick the confirmation checkbox, and click **Begin flash (~20 min)**.
+4. In the installer, verify the Ready checklist, click **Install diskOS...**, tick the confirmation checkbox, and click **Begin flash (~6 min)**.
 5. Keep the computer awake and the USB cable connected until verification finishes, then power-cycle the Disc. diskOS installs automatically on first boot.
 
 > [!TIP]
@@ -297,7 +297,7 @@ bash vendor/setup-macos.sh
 If a flash operation is interrupted or reports an error:
 
 1. **Do not panic**: The Ingenic mask-ROM bootloader lives in read-only on-chip ROM. It cannot be erased, overwritten, or bricked by a software flash.
-2. **Leave connected if write was in progress**: If the host tool encountered a timeout while writing blocks, leave the Disc powered and connected for 25 minutes to allow on-device writes to complete.
+2. **Do not interrupt during write**: If a flash step times out or is interrupted on the host, unplug USB, hold **Power** for ~6 seconds to turn the Disc off, then hold **Volume Down** and reconnect USB to return to mask-ROM mode and retry (the v7 stepwise writer does not run unattended for 25 minutes).
 3. **Power cycle into recovery**: Turn off the Disc (hold Power for 10 seconds), hold **Volume Down**, and reconnect USB.
 4. **Restore stock firmware**:
    ```bash
@@ -331,7 +331,7 @@ Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
 ## Credits & Acknowledgments
 
 - **[b0hemia/diskos](https://github.com/b0hemia/diskos)** — Upstream diskOS project (GPL-3.0-or-later) providing the installer, LVGL 9 UI architecture, Beam/AirPlay, themes, and recovery safety architecture.
-- **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** — Open-source Snowsky Disc firmware project (GPL-3.0-or-later), credited for SGM41513/CW2217 I2C register findings, AutoEQ `.txt` import and per-device EQ concepts, Broadcom Wi-Fi/BT power and coexistence tuning (`wl mpc 1` / `wl PM 2` / `pscan`), exFAT `d_type` library scanning optimization, and hardware cross-references verified on live V2.57 hardware.
+- **[olegantonyan/discfw](https://github.com/olegantonyan/discfw)** — Open-source Snowsky Disc firmware project (GPL-3.0-or-later), credited for SGM41513/CW2217 I2C register findings, AutoEQ `.txt` import and per-device EQ concepts, Broadcom Wi-Fi/BT power and coexistence tuning (`wl mpc 1` / `wl PM 2` / `pscan`), exFAT `d_type` library scanning optimization, hardware cross-references verified on live V2.57 hardware, and the v7 `kseg0` stepwise SPI-NAND flasher & multi-chip support architecture.
 
 ## License and Support
 

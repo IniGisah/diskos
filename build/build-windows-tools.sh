@@ -47,7 +47,7 @@ export TMPDIR="$work" TMP="$work" TEMP="$work"
 stage="$work/bundle"
 mkdir "$stage"
 # Device inputs are tracked under flash/; publish byte-for-byte copies with the tools.
-cp "$root/flash/my_write6_dram.bin" "$root/flash/disc_spl_lpddr3.bin" "$stage/"
+cp "$root/flash/my_write7_dram.bin" "$root/flash/disc_spl_lpddr3.bin" "$stage/"
 export CFLAGS="-O2 -ffile-prefix-map=$work=."
 # Use the same vendored upstream LZO source as Linux, not an MSYS package DLL.
 tar -xzf "$source_dir/lzo2_2.10.orig.tar.gz" -C "$work"

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (c) 2026 diskOS contributors
 """Installed-base gate: what the Disc must already be running before a rootfs can be written, and the flash plan that
-tells the NAND writer (flash/my_write6.c) to check it.
+tells the NAND writer (flash/writer/) to check it.
 
 A diskOS image replaces only the main rootfs; the kernel and the recovery system stay as they are on the Disc. So an
 image built from firmware X may only be written onto a Disc whose main kernel + recovery kernel + recovery rootfs are
@@ -153,3 +153,278 @@ def refusal_message(verdict, target_ver):
     if verdict["result"] == 0xDEAD000A:
         return "Nothing was written. Unplug the Disc, turn it fully off, enter boot mode again and retry."
     return "Nothing was written: %s." % verdict["meaning"]
+
+
+# ---- v7 stepwise writer protocol (flash/writer/proto.h & plan.h) -------------------------------------------------------
+PROTO_V7_VERSION = 2
+PLAN_V7_MAGIC = 0x50574644      # "DFWP"
+STATUS_V7_MAGIC = 0x53574644    # "DFWS"
+PLAN_V7_SIZE = 256
+
+CMD_PROBE = 1
+CMD_WRITE = 2
+CMD_GATE = 3
+FLAG_SKIP_SAME = 1
+
+MTD2_FIRST = 80
+MTD2_BLOCKS = 1024
+WR_MAX_BLOCKS = 768
+BLOCK_SIZE = 131072
+SQUASH_MAGIC = b"hsqs"
+
+S_MAGIC = 0
+S_VERSION = 1
+S_STATE = 2
+S_ERROR = 3
+S_DETAIL = 4
+S_STEPS = 5
+S_ERASED = 6
+S_NAND_ID = 7
+S_A0 = 8
+S_B0 = 9
+S_CONFIG0 = 10
+S_CPCCR = 11
+S_CPAPCR = 12
+S_CPMPCR = 13
+S_DONE = 14
+S_WRITTEN = 15
+S_SKIPPED = 16
+S_RETRIED = 17
+S_ECC_FIXED = 18
+S_NBAD = 19
+S_PHYS = 20
+S_HASHED = 21
+S_TOTAL = 22
+S_CP0_STATUS = 23
+S_IMG_SHA = 24
+S_FINAL_SHA = 32
+S_BASE = 40
+S_CYCLES = 72
+S_ECC_UNCOR = 88
+S_ECC_UNCOR_PG = 89
+S_VARIANT = 90
+S_BAD = 96
+
+ST_NEW = 0
+ST_GATE = 1
+ST_IMAGE = 2
+ST_SCAN = 3
+ST_WRITE = 4
+ST_FINAL = 5
+ST_DONE = 6
+ST_FAILED = 15
+
+E_OK = 0
+E_PLAN = 1
+E_NAND_ID = 2
+E_SFC = 3
+E_POWERON_STATE = 4
+E_IMAGE_SHA = 5
+E_BASE_HEADER = 6
+E_BASE_MISMATCH = 7
+E_BASE_ECC = 8
+E_TOO_MANY_BAD = 9
+E_OOB_UNSTABLE = 10
+E_UNLOCK = 11
+E_BLOCK = 12
+E_NO_SPACE = 13
+E_FINAL = 14
+E_STATE = 15
+
+NAND_CHIPS = {
+    0xC8D2: "GigaDevice GD5F2GQ4UB",
+    0xC8B2: "GigaDevice GD5F2GQ4UC",
+    0xC852: "GigaDevice GD5F2GQ5UE",
+    0xC832: "GigaDevice GD5F2GQ5UExxH",
+    0xC892: "GigaDevice GD5F2GM7UE",
+    0xC222: "Macronix MX35LF2GE4AB",
+    0xC226: "Macronix MX35LF2GE4AD",
+    0xC2A6: "Macronix MX35UF2GE4AD",
+    0xA1E2: "Paragon PN26G02AW",
+    0xE572: "Dosilicon DS35Q2GA",
+    0xE5F2: "Dosilicon DS35Q2GB",
+    0xE522: "Dosilicon DS35Q2GA-1V8",
+    0xE5B2: "Dosilicon DS35Q2GBS",
+    0xCD72: "Foresee F35SQA002G",
+    0x0BF2: "XTX XT26G02B",
+    0x0B12: "XTX XT26G02C",
+    0xBA72: "Zetta ZD35Q2GA",
+    0x2C24: "XTX XT26G02E",
+    0xA1E5: "FMSH FM25S02A",
+    0xC952: "HeYangTek HYF2GQ4U",
+    0x9CA1: "XCSP XCSP2AAWH",
+}
+
+V7_REFUSAL_ERRORS = frozenset({
+    E_PLAN, E_NAND_ID, E_POWERON_STATE, E_IMAGE_SHA,
+    E_BASE_HEADER, E_BASE_MISMATCH, E_BASE_ECC,
+})
+
+
+def trimmed_block_count(image_path):
+    """Return (nblocks, trimmed_bytes) for a squashfs image (possibly zero-padded up to 96 MiB).
+    Requires valid squashfs superblock, 1 <= nblocks <= WR_MAX_BLOCKS, and pure-zero trailing padding."""
+    import os
+    sz = os.path.getsize(image_path)
+    max_bytes = WR_MAX_BLOCKS * BLOCK_SIZE
+    if sz > max_bytes:
+        raise ValueError(f"image size {sz} exceeds partition limit {max_bytes}")
+    with open(image_path, "rb") as f:
+        sb = f.read(96)
+        if len(sb) < 96 or sb[:4] != SQUASH_MAGIC:
+            raise ValueError("image is not a valid squashfs (bad magic)")
+        bytes_used = struct.unpack_from("<Q", sb, 40)[0]
+        if bytes_used < 96 or bytes_used > sz:
+            raise ValueError(f"invalid squashfs bytes_used={bytes_used} (file size={sz})")
+        nblocks = (bytes_used + BLOCK_SIZE - 1) // BLOCK_SIZE
+        if not (1 <= nblocks <= WR_MAX_BLOCKS):
+            raise ValueError(f"trimmed block count {nblocks} out of range 1..{WR_MAX_BLOCKS}")
+        trimmed = nblocks * BLOCK_SIZE
+        if trimmed > sz:
+            raise ValueError(f"image size {sz} is shorter than {nblocks} aligned blocks ({trimmed})")
+        f.seek(trimmed)
+        while True:
+            chunk = f.read(1 << 20)
+            if not chunk:
+                break
+            if chunk.strip(b"\x00"):
+                raise ValueError("image contains non-zero data past trimmed squashfs boundary")
+    return nblocks, trimmed
+
+
+def build_plan_v2(main_os_ver, image_path=None, *, nblocks=None, command=CMD_WRITE,
+                  skip_same=True, blocks_per_step=4, mib_per_step=1):
+    """Build the 256-byte v7 flash plan (flash/writer/plan.h).
+    Returns (plan_bytes, image_sha_bytes, nblocks)."""
+    base = CATALOGUE[main_os_ver]
+    if command == CMD_PROBE:
+        nblocks = 0
+        image_sha = b"\x00" * 32
+    else:
+        if not image_path:
+            raise ValueError("image_path is required for write/gate plans")
+        if nblocks is None:
+            nblocks, trimmed = trimmed_block_count(image_path)
+        else:
+            trimmed = nblocks * BLOCK_SIZE
+        if not (1 <= nblocks <= WR_MAX_BLOCKS):
+            raise ValueError(f"nblocks {nblocks} out of range 1..{WR_MAX_BLOCKS}")
+        h = hashlib.sha256()
+        remaining = trimmed
+        with open(image_path, "rb") as f:
+            while remaining > 0:
+                chunk = f.read(min(1 << 20, remaining))
+                if not chunk:
+                    raise ValueError("unexpected EOF hashing image")
+                h.update(chunk)
+                remaining -= len(chunk)
+        image_sha = h.digest()
+
+    flags = FLAG_SKIP_SAME if (command == CMD_WRITE and skip_same) else 0
+    buf = bytearray()
+    buf += struct.pack("<8I", PLAN_V7_MAGIC, PROTO_V7_VERSION, PLAN_V7_SIZE,
+                       command, nblocks, flags, blocks_per_step, mib_per_step)
+    buf += image_sha
+    for p in PARTS:
+        length, sha_hex = base[p]
+        buf += struct.pack("<I", length) + bytes.fromhex(sha_hex)
+    buf += base["id"].encode("ascii").ljust(16, b"\x00")[:16]
+    buf += catalogue_fingerprint()
+    buf += b"\x00" * 4
+    assert len(buf) == PLAN_V7_SIZE - 32
+    buf += hashlib.sha256(buf).digest()
+    assert len(buf) == PLAN_V7_SIZE
+    return bytes(buf), image_sha, nblocks
+
+
+def _le_sha_hex(words):
+    return b"".join(struct.pack("<I", w) for w in words).hex()
+
+
+def read_status_v2(raw):
+    """Parse a v7 WR_STATUS block (>= 512 bytes) into a normalized verdict/status dict."""
+    if len(raw) < 512:
+        raise ValueError(f"short v7 status readback ({len(raw)} bytes)")
+    w = struct.unpack_from("<128I", raw, 0)
+    if len(raw) >= 640:
+        bad_words = struct.unpack_from("<64I", raw, S_BAD * 4)
+    else:
+        bad_words = struct.unpack_from("<%dI" % max(0, 128 - S_BAD), raw, S_BAD * 4)
+    nbad = w[S_NBAD]
+    bad_list = list(bad_words[:min(nbad, len(bad_words))])
+    obs = {}
+    for i, p in enumerate(PARTS):
+        off = S_BASE + i * 10
+        plen, pnbad = w[off], w[off + 1]
+        psha_words = w[off + 2:off + 10]
+        if plen:
+            obs[p] = (plen, _le_sha_hex(psha_words) if any(psha_words) else None, pnbad)
+    matched = None
+    if all(p in obs and obs[p][1] for p in PARTS):
+        for ver, e in CATALOGUE.items():
+            if all(obs[p][0] == e[p][0] and obs[p][1] == e[p][1] for p in PARTS):
+                matched = ver
+                break
+    cycles = {}
+    for i, name in enumerate(("init", "gate", "image", "scan", "write", "final", "done", "failed")):
+        lo, hi = w[S_CYCLES + i * 2], w[S_CYCLES + i * 2 + 1]
+        val = lo | (hi << 32)
+        if val:
+            cycles[name] = val
+    nand_id = w[S_NAND_ID]
+    return {
+        "magic": w[S_MAGIC],
+        "version": w[S_VERSION],
+        "state": w[S_STATE],
+        "error": w[S_ERROR],
+        "detail": w[S_DETAIL],
+        "steps": w[S_STEPS],
+        "erase_started": w[S_ERASED] != 0,
+        "nand_id": nand_id,
+        "nand_name": NAND_CHIPS.get(nand_id),
+        "a0": w[S_A0],
+        "b0": w[S_B0],
+        "done": w[S_DONE],
+        "written": w[S_WRITTEN],
+        "skipped": w[S_SKIPPED],
+        "retried": w[S_RETRIED],
+        "ecc_fixed": w[S_ECC_FIXED],
+        "bad_found": nbad,
+        "bad_list": bad_list,
+        "img_sha": _le_sha_hex(w[S_IMG_SHA:S_IMG_SHA + 8]),
+        "final_sha": _le_sha_hex(w[S_FINAL_SHA:S_FINAL_SHA + 8]),
+        "ecc_uncorrected": w[S_ECC_UNCOR],
+        "ecc_bad_page": None if w[S_ECC_UNCOR] == 0 else w[S_ECC_UNCOR_PG],
+        "variant": w[S_VARIANT],
+        "observed": obs,
+        "matched_base": matched,
+        "cycles": cycles,
+    }
+
+
+def refusal_message_v2(status, target_ver):
+    """Plain words for a refused v7 flash (nothing was written)."""
+    want = CATALOGUE[target_ver]["name"]
+    have = status.get("matched_base")
+    err = status.get("error")
+    detail = status.get("detail", 0)
+    if err in (E_BASE_MISMATCH, E_BASE_ECC):
+        if have:
+            return ("Nothing was written. This Disc is running %s, but the selected image is built for %s. A diskOS "
+                    "install only replaces the main system; the kernel and recovery come from FiiO's full update. "
+                    "Install FiiO's full %s update first, let it finish and boot once, then run the installer again."
+                    % (CATALOGUE[have]["name"], want, want.split(" ")[0]))
+        return ("Nothing was written. This Disc's kernel/recovery are not a FiiO release this installer knows, so it "
+                "cannot confirm the image fits. Install FiiO's full %s update first, then run the installer again."
+                % want.split(" ")[0])
+    if err == E_NAND_ID:
+        return (f"Nothing was written. Unsupported SPI-NAND chip (ID 0x{detail & 0xffff:04x}, "
+                f"no-addr 0x{(detail >> 16) & 0xffff:04x}).")
+    if err == E_POWERON_STATE:
+        return "Nothing was written. Unplug the Disc, turn it fully off, enter boot mode again and retry."
+    if err == E_IMAGE_SHA:
+        return "Nothing was written. The image arrived corrupted over USB (SHA-256 mismatch); try another cable or port."
+    if err == E_BASE_HEADER:
+        part_name = PARTS[detail] if detail < len(PARTS) else f"base partition {detail}"
+        return f"Nothing was written. {part_name} on the Disc does not have a valid header."
+    return f"Nothing was written (writer error {err}, detail 0x{detail:x})."

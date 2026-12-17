@@ -116,7 +116,7 @@ class WindowsBuildScriptTests(unittest.TestCase):
         for base, names in ((root, inputs), (vendor, outputs)):
             for name in names:
                 tree[base / name] = name.encode()
-        for name in ('my_write6_dram.bin', 'disc_spl_lpddr3.bin'):
+        for name in ('my_write7_dram.bin', 'disc_spl_lpddr3.bin'):
             tree[root / 'flash' / name] = tree[vendor / name] = name.encode()
         manifest = ('receipt\nInput SHA256 (paths relative to installer):\n'
                     + ''.join(hashlib.sha256(tree[root / n]).hexdigest() + '  ' + n + '\n' for n in inputs)
@@ -980,7 +980,7 @@ class FirmwareDependencyTests(unittest.TestCase):
         notices = [str(p.relative_to(root)) for p in (root / 'licenses').rglob('*')
                    if p.is_file() and p.name != 'Adobe-Glyph-List-NOTICE.txt'
                    and 'macos' not in p.relative_to(root / 'licenses').parts]  # macOS-runtime notices ship only in the Mac app
-        blobs = {'my_write6_dram.bin', 'disc_spl_lpddr3.bin'}
+        blobs = {'my_write7_dram.bin', 'disc_spl_lpddr3.bin'}
         for host, tag in ((('Windows', 'AMD64'), 'windows-x86_64'),
                           (('Linux', 'x86_64'), 'linux-x86_64'),
                           (('Darwin', 'arm64'), 'macos-arm64')):

@@ -19,7 +19,7 @@ PAYLOAD = (
     'bluealsa', 'bluealsa-custom', 'diskos-avrcpd',
     'diskos-webd', 'diskos-web.sh', 'diskos-web-assets.tar.gz',
 )
-DEVICE = ('my_write6_dram.bin', 'disc_spl_lpddr3.bin')
+DEVICE = ('my_write7_dram.bin', 'disc_spl_lpddr3.bin')
 
 
 class BlobGuard:

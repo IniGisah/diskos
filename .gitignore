@@ -23,6 +23,8 @@ _retired_unlicensed/
 build/venv/
 build/work/
 build/dist/
+flash/build/
+flash/writer/build/
 .venv/
 __pycache__/
 *.pyc
@@ -45,6 +47,7 @@ flash/usbboot
 /vendor/windows-x86_64/msys-2.0.dll
 /vendor/windows-x86_64/MANIFEST.txt
 /vendor/windows-x86_64/my_write6_dram.bin
+/vendor/windows-x86_64/my_write7_dram.bin
 /vendor/windows-x86_64/disc_spl_lpddr3.bin
 /vendor/.windows-build.????????/
 /vendor/windows-x86_64/.driver-build.????????/
@@ -57,6 +60,9 @@ flash/usbboot
 /vendor/linux-x86_64/usbboot.manifest
 /vendor/macos-arm64/disc_spl_lpddr3.bin
 /vendor/macos-arm64/my_write6_dram.bin
+/vendor/macos-arm64/my_write7_dram.bin
+/vendor/macos-x86_64/disc_spl_lpddr3.bin
+/vendor/macos-x86_64/my_write7_dram.bin
 
 # --- top-level duplicates of payload/* (keep only payload/) ---
 /mq_ui

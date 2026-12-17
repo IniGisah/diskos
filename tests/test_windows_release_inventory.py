@@ -298,7 +298,7 @@ def inventory(package, data):
     outputs = records(manifest, 'Output SHA256')
     if set(outputs) != NATIVE:
         raise ValueError('Unexpected native manifest inventory')
-    if {p.name for p in native.iterdir()} != NATIVE | {'MANIFEST.txt', 'my_write6_dram.bin', 'disc_spl_lpddr3.bin'}:
+    if {p.name for p in native.iterdir()} != NATIVE | {'MANIFEST.txt', 'my_write7_dram.bin', 'disc_spl_lpddr3.bin'}:
         raise ValueError('Unexpected native directory inventory')
     for name, sha in outputs.items():
         if digest(native / name) != sha:
@@ -834,7 +834,7 @@ class ManifestGate(unittest.TestCase):
                 data = package / '_internal' if layout == 'onedir' else package
                 native = data / 'vendor/windows-x86_64'
                 native.mkdir(parents=True)
-                for name in NATIVE | {'my_write6_dram.bin', 'disc_spl_lpddr3.bin'}:
+                for name in NATIVE | {'my_write7_dram.bin', 'disc_spl_lpddr3.bin'}:
                     (native / name).write_bytes(b'binary')
                 (data / 'payload').mkdir()
                 for name in PAYLOAD:
@@ -913,7 +913,7 @@ class ManifestGate(unittest.TestCase):
                         bundle.verify_windows_driver_bundle()
                         dlls.assert_called_once_with(str(native / 'bind_winusb.exe'))
                     for directory, allowed, message in ((native, NATIVE | {'MANIFEST.txt',
-                            'my_write6_dram.bin', 'disc_spl_lpddr3.bin'}, 'native directory'),
+                            'my_write7_dram.bin', 'disc_spl_lpddr3.bin'}, 'native directory'),
                             (data / 'payload', PAYLOAD, 'payload')):
                         entries = [directory / name for name in allowed]
                         iterdir = Path.iterdir

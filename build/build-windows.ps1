@@ -109,7 +109,7 @@ verify(inputs, root, {
 verify(outputs, vendor, {
     'mksquashfs.exe', 'unsquashfs.exe', 'usbboot.exe', 'bind_winusb.exe', 'msys-2.0.dll',
 })
-for name in ('my_write6_dram.bin', 'disc_spl_lpddr3.bin'):
+for name in ('my_write7_dram.bin', 'disc_spl_lpddr3.bin'):
     if content(vendor / name) != content(root / 'flash' / name):
         raise ValueError('Device blob differs from tracked flash input: ' + name)
 '@

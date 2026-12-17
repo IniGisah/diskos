@@ -72,10 +72,34 @@ DEVICE_RESULT_CODES = {
     0xDEAD0012: ("F211", "REFUSED base component longer than its partition (nothing written)"),
 }
 
+# v7 stepwise writer error codes (flash/writer/proto.h E_*) -> stable F-codes.
+DEVICE_V7_ERROR_CODES = {
+    0: ("F001", "SUCCESS"),
+    1: ("F201", "REFUSED flash plan missing/damaged (nothing written)"),
+    2: ("F212", "REFUSED unknown/unsupported SPI-NAND chip (nothing written)"),
+    3: ("F101", "ABORT NAND controller/SFC timeout"),
+    4: ("F204", "REFUSED NAND not at power-on state (nothing written)"),
+    5: ("F203", "REFUSED image in memory corrupted over USB (nothing written)"),
+    6: ("F209", "REFUSED base partition header invalid (nothing written)"),
+    7: ("F202", "REFUSED Disc not on the image's firmware base (nothing written)"),
+    8: ("F205", "REFUSED uncorrectable ECC in base partition (nothing written)"),
+    9: ("F104", "ABORT too many bad blocks in rootfs"),
+    10: ("F106", "ABORT bad-block marker unreadable/unstable"),
+    11: ("F105", "ABORT could not unlock NAND for writing"),
+    12: ("F103", "ABORT persistent block-write failure"),
+    13: ("F102", "ABORT insufficient good blocks in rootfs"),
+    14: ("F107", "ABORT final readback SHA-256 verification failed"),
+    15: ("F108", "ABORT writer called in unexpected state"),
+}
+
 # For a result that is UNKNOWN after the writer may have started: it may still be running on the Disc by itself.
 WAIT_THEN_RECOVER = ("The Disc may still be writing by itself: leave it connected and powered for at least 25 "
                      "minutes, then power-cycle it. If it does not boot, it is normally recoverable via mask-ROM "
                      "(hold Volume-Down while plugging in USB) - re-flash your saved stock image or diskOS.")
+
+WAIT_THEN_RECOVER_V7 = ("The current flash step timed out or was interrupted. Unplug USB, hold Power for about 6 "
+                        "seconds to turn the Disc off, then hold Volume-Down while plugging in USB to return to "
+                        "mask-ROM and retry.")
 
 RECOVERABLE = ("The device is normally recoverable via mask-ROM (not guaranteed for every unit "
                "or failure): power the device OFF, hold Volume-Down, plug in USB to return to "

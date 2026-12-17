@@ -54,7 +54,7 @@ WRAP = gui_theme.WRAP
 
 # confirmation dialog
 ACK_TEXT = "I understand and will keep the USB cable connected until it finishes."
-BEGIN_TEXT = "Begin flash (~20 min)"
+BEGIN_TEXT = "Begin flash (~6 min)"
 CONFIRM_TITLE = {"install": "Install diskOS", "restore-stock": "Restore stock firmware",
                  "remove-tool": "Remove installer data"}
 DEV_CONFIRM_NOTE = ("Dev build: an always-on passwordless root shell over USB. "
@@ -92,7 +92,7 @@ def flash_phase_text(name, mode):
     if not str(name).startswith(FLASH_PHASE_PREFIX):
         return name
     what = "stock firmware" if mode == "restore" else "diskOS"
-    return f"Writing {what} to the Disc - about 20 minutes"
+    return f"Writing {what} to the Disc - about 6 minutes"
 
 
 def stage_text(note):
@@ -105,7 +105,7 @@ def stage_text(note):
     return t[:1].upper() + t[1:]
 NOTHING_WRITTEN = "Nothing was written to the Disc."
 WAIT_NOTE = "Do not retry or disconnect during the wait."
-# codes whose result is UNKNOWN after the writer may have started (errors.WAIT_THEN_RECOVER)
+# codes whose result is UNKNOWN after the writer may have started
 UNKNOWN_CODES = ("E301", "E302", "E303", "E321")
 _CODE_RE = re.compile(r"^\[([A-Z]\d{3})\]\s*(.*)$", re.S)
 
@@ -121,10 +121,12 @@ def error_info(msg, info=None, flashing=False):
     if not message:
         message = m.group(2) if m else (msg or "unknown error")
     action = info.get("action")
-    wait = errors.WAIT_THEN_RECOVER
-    if not action and wait in message:          # text-only failure: split the engine's own recovery text off
-        message, action = message.replace(" - " + wait, "").rstrip(), wait
-    waits = bool(action and wait in action)
+    wait = errors.WAIT_THEN_RECOVER_V7
+    for candidate_wait in (errors.WAIT_THEN_RECOVER_V7, errors.WAIT_THEN_RECOVER):
+        if not action and candidate_wait in message:  # text-only failure: split the engine's recovery text off
+            message, action = message.replace(" - " + candidate_wait, "").rstrip(), candidate_wait
+            break
+    waits = bool(action and (errors.WAIT_THEN_RECOVER_V7 in action or errors.WAIT_THEN_RECOVER in action))
     # a writer that FINISHED (RECOVERABLE) is not unknown even under E301; otherwise these codes always are
     unknown = waits or (code in UNKNOWN_CODES and action != errors.RECOVERABLE) \
         or (flashing and not code) or ("[F000]" in message and action != errors.RECOVERABLE)

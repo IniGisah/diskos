@@ -177,8 +177,9 @@ class WindowsFlashTests(unittest.TestCase):
         state.promote_generation(old)
         pending, _ = state.stage_stock_generation(str(self.image), {'main_os_ver': '257'})
         for proven in (False, True):
-            error = flasher.FlashError('unknown', action=flasher.WAIT_THEN_RECOVER)
-            if proven: error.verdict = {'result': 1}
+            error = flasher.FlashError('unknown', action=flasher.WAIT_THEN_RECOVER_V7)
+            if proven:
+                error.verdict = {'magic': flasher.basegate.STATUS_V7_MAGIC, 'matched_base': '257'}
             with mock.patch.object(flasher, 'flash', side_effect=error):
                 with self.assertRaises(flasher.FlashError):
                     service._flash_with_backup(str(self.image), '257', pending, 'last-flash.log', self.rep)
@@ -208,17 +209,18 @@ class WindowsFlashTests(unittest.TestCase):
         self.assertEqual(bundled.read_bytes(), data)
         self.assertEqual(hashlib.sha256(data).hexdigest(), flasher.WRITER_SHA256)
         for path in (source, bundled):
-            self.assertEqual(flasher._writer_descriptor(str(path)), (768, 1))
+            self.assertEqual(flasher._writer_v7_descriptor(str(path)), (768, 2, 1))
         changed = self.root / flasher.WRITER_NAME
         changed.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
-        self.assertIsNone(flasher._writer_descriptor(str(changed)))
+        self.assertIsNone(flasher._writer_v7_descriptor(str(changed)))
 
     def test_writer_hash_and_capacity_still_gate_launch(self):
         self.patch(flasher, 'preflight')
         self.patch(bundle, 'native', return_value='unused')
+        self.patch(flasher.basegate, 'trimmed_block_count', return_value=(650, 650 * 131072))
         start = self.patch(flasher, '_start_child')
-        for descriptor, code in ((None, 'E123'), ((580, 1), 'E124')):
-            with mock.patch.object(flasher, '_writer_descriptor', return_value=descriptor):
+        for descriptor, code in ((None, 'E123'), ((580, 2, 1), 'E124')):
+            with mock.patch.object(flasher, '_writer_v7_descriptor', return_value=descriptor):
                 with self.assertRaises(flasher.FlashError) as caught:
                     flasher.flash(str(self.image), '257', rep=self.rep)
                 self.assertEqual(caught.exception.code, code)
@@ -229,8 +231,9 @@ class WindowsFlashTests(unittest.TestCase):
         self.patch(flasher, 'preflight')
         self.patch(bundle, 'native', return_value='unused')
         self.patch(bundle, 'native_env', return_value={})
-        self.patch(flasher, '_writer_descriptor', return_value=(768, 1))
-        self.patch(flasher.basegate, 'build_plan', return_value=b'plan')
+        self.patch(flasher, '_writer_v7_descriptor', return_value=(768, 2, 1))
+        self.patch(flasher.basegate, 'trimmed_block_count', return_value=(4, 4 * 131072))
+        self.patch(flasher.basegate, 'build_plan_v2', return_value=(b'plan', b'\x11' * 32, 4))
         self.patch(bundle, '_windows_api', return_value=API())
         make_tmp = tempfile.mkdtemp
         self.patch(flasher.tempfile, 'mkdtemp', side_effect=lambda **kw: make_tmp(dir=self.tmp, **kw))
@@ -255,7 +258,7 @@ class WindowsFlashTests(unittest.TestCase):
         self.assertEqual(error.action, 'See Details for the validation failure. Correct the reported problem '
                          'and retry; no flash-recovery wait is needed.')
         self.assertTrue(str(error).isascii())
-        child.wait.assert_called_once_with(timeout=flasher.FLASH_HARD_TIMEOUT_SECS)
+        child.wait.assert_called_once_with(timeout=flasher.FLASH_V7_HARD_TIMEOUT_SECS)
         child.close.assert_called_once()
         kill.assert_not_called()
         events = list(self.rep.q.queue)
@@ -274,7 +277,7 @@ class WindowsFlashTests(unittest.TestCase):
             flasher.flash(str(self.image), '257', rep=self.rep)
         self.assertEqual(caught.exception.code, 'E301')
         self.assertFalse(getattr(caught.exception, 'pre_launch', False))
-        self.assertEqual(caught.exception.action, flasher.WAIT_THEN_RECOVER)
+        self.assertEqual(caught.exception.action, flasher.WAIT_THEN_RECOVER_V7)
 
     def test_only_windows_child_completed_refusal_status_is_trusted(self):
         start = self.outcome_mocks()
@@ -293,15 +296,16 @@ class WindowsFlashTests(unittest.TestCase):
                 error = caught.exception
                 self.assertEqual(error.code, 'E303' if isinstance(result, subprocess.TimeoutExpired) else 'E301')
                 self.assertFalse(getattr(error, 'pre_launch', False))
-                self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER)
+                self.assertEqual(error.action, flasher.WAIT_THEN_RECOVER_V7)
         self.assertEqual(kill.call_count, 2)
 
     def test_sleep_failure_timeout_and_incomplete_result(self):
         self.patch(flasher, 'preflight')
         self.patch(bundle, 'native', return_value='unused')
         self.patch(bundle, 'native_env', return_value={})
-        self.patch(flasher, '_writer_descriptor', return_value=(768, 1))
-        self.patch(flasher.basegate, 'build_plan', return_value=b'plan')
+        self.patch(flasher, '_writer_v7_descriptor', return_value=(768, 2, 1))
+        self.patch(flasher.basegate, 'trimmed_block_count', return_value=(4, 4 * 131072))
+        self.patch(flasher.basegate, 'build_plan_v2', return_value=(b'plan', b'\x11' * 32, 4))
         make_tmp = tempfile.mkdtemp
         self.patch(flasher.tempfile, 'mkdtemp', side_effect=lambda **kw: make_tmp(dir=self.tmp, **kw))
         child = mock.Mock()
@@ -316,21 +320,22 @@ class WindowsFlashTests(unittest.TestCase):
             child.wait.side_effect = subprocess.TimeoutExpired('usbboot', 1)
             with self.assertRaises(flasher.FlashError) as caught: flasher.flash(str(self.image), '257', rep=self.rep)
             self.assertEqual(caught.exception.code, 'E303', str(caught.exception))
-            self.assertEqual(caught.exception.action, flasher.WAIT_THEN_RECOVER)
+            self.assertEqual(caught.exception.action, flasher.WAIT_THEN_RECOVER_V7)
             kill.assert_called_once_with(child)
-            child.wait.assert_called_with(timeout=flasher.FLASH_HARD_TIMEOUT_SECS)
+            child.wait.assert_called_with(timeout=flasher.FLASH_V7_HARD_TIMEOUT_SECS)
             cmd = start.call_args.args[0]
-            self.assertIn(flasher.FLASH_WAIT, cmd)
+            self.assertIn('--flash-session', cmd)
             child.wait.side_effect = None
-            for raw in (None, b'short', bytes(1024)):
+            for raw in (None, b'short', bytes(512)):
                 def launch(cmd, **kw):
-                    if raw is not None: Path(cmd[-1]).write_bytes(raw)
+                    if raw is not None:
+                        Path(cmd[cmd.index('--status-out') + 1]).write_bytes(raw)
                     return child
                 start.side_effect = launch
                 with self.assertRaises(flasher.FlashError) as caught: flasher.flash(str(self.image), '257', rep=self.rep)
-                self.assertEqual(caught.exception.action, flasher.WAIT_THEN_RECOVER)
+                self.assertEqual(caught.exception.action, flasher.WAIT_THEN_RECOVER_V7)
                 self.assertFalse(getattr(caught.exception, 'pre_launch', False))
-                self.assertTrue(Path(start.call_args.args[0][-1]).parent.joinpath('plan.bin').is_file())
+                self.assertTrue(Path(start.call_args.args[0][start.call_args.args[0].index('--plan') + 1]).is_file())
 
 
 if __name__ == '__main__':

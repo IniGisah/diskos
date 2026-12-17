@@ -35,16 +35,38 @@ build(){  # build <src> <out.bin> [extra cflags...]; keeps <out>.elf for the che
 # A no-write build must not contain ANY erase/program/unlock function or write command template.
 no_write_check(){
     elf=$1
-    if ${NM:-mipsel-linux-gnu-nm} "$elf" | grep -E ' (block_erase|program_page|write_block_verify|set_features|cdt_init_write|wr_bulk|wait_ready)$'; then
+    if ${NM:-mipsel-linux-gnu-nm} "$elf" | grep -E ' (block_erase|program_page|write_block_verify|set_features|cdt_init_write|wr_bulk|wait_ready|nand_program|nand_erase|nand_init_write)$'; then
         echo "REFUSING: write code present in $elf" >&2; exit 1; fi
     # the four write CDT command words (WREN 0x06, PROGRAM_LOAD 0x02, PROGRAM_EXECUTE 0x10, BLOCK_ERASE 0xd8) as built
     # by CDT_XFER must not be materialised anywhere in the code
     ${OBJDUMP:-mipsel-linux-gnu-objdump} -d "$elf" > "$elf.dis"
     for w in 0x1000006 0x9010002 0xd000010 0xd0000d8; do
-        lo=$(printf '0x%x' $(( w & 0xffff ))); hi=$(printf '0x%x' $(( w >> 16 )))
-        if grep -qiE "lui[^,]*,$hi\$" "$elf.dis" && grep -qiE "(ori|addiu)[^,]*,[^,]*,$lo\$" "$elf.dis"; then
+        lo_hex=$(printf '0x%x' $(( w & 0xffff ))); lo_dec=$(( w & 0xffff )); hi=$(printf '0x%x' $(( w >> 16 )))
+        if awk -v hi="$hi" -v lo_hex="$lo_hex" -v lo_dec="$lo_dec" '
+            /^[[:space:]]*[0-9a-f]+:/ {
+                idx++
+                if ($3 == "lui" && $4 ~ ("," hi "$")) {
+                    split($4, a, ","); reg_hi[a[1]] = idx
+                } else if (($3 == "ori" || $3 == "addiu") && $4 ~ (",(" lo_hex "|" lo_dec ")$")) {
+                    split($4, a, ",")
+                    if (a[1] == a[2] && (a[1] in reg_hi) && (idx - reg_hi[a[1]]) <= 8) found = 1
+                } else if ($4 != "") {
+                    split($4, a, ","); delete reg_hi[a[1]]
+                }
+            }
+            END { exit(found ? 0 : 1) }
+        ' "$elf.dis"; then
             echo "REFUSING: write command word $w may be present in $elf" >&2; exit 1; fi
     done
+}
+build_v7(){ # build_v7 <out.bin> [extra cflags...]
+    bin=$1; shift
+    V7_CFLAGS="-O2 -march=mips32r2 -EL -msoft-float -mno-abicalls -fno-pic -G0 -ffreestanding -nostdlib -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -fno-pie -no-pie -static -mno-check-zero-division -Wall -Wextra -Werror"
+    $CC $V7_CFLAGS "$@" -T writer/writer.ld -Wl,--build-id=none \
+        -o "$bin.elf" writer/start.S writer/writer.c writer/sfc.c writer/sha256.c
+    if ${NM:-mipsel-linux-gnu-nm} -u "$bin.elf" | grep -q .; then echo "REFUSING: undefined symbols in $bin" >&2; exit 1; fi
+    $OBJCOPY -O binary "$bin.elf" "$bin"
+    [ "$(stat -c %s "$bin")" -lt 262144 ] || { echo "REFUSING: $bin too large" >&2; exit 1; }
 }
 build my_write5.c "$OUT/my_write5_repro.bin"
 if ! cmp -s "$OUT/my_write5_repro.bin" my_write5_dram.bin; then
@@ -57,6 +79,13 @@ build my_write6.c "$OUT/my_write6_gate_dram.bin" -DGATE_ONLY
 no_write_check "$OUT/my_write6_probe_dram.bin.elf"
 no_write_check "$OUT/my_write6_gate_dram.bin.elf"
 ${NM:-mipsel-linux-gnu-nm} "$OUT/my_write6_dram.bin.elf" | grep -q ' cdt_init_write$' || { echo "REFUSING: production writer lost its write path" >&2; exit 1; }
-for f in my_write6_dram.bin my_write6_probe_dram.bin my_write6_gate_dram.bin; do
+build_v7 "$OUT/my_write7_dram.bin"
+build_v7 "$OUT/my_write7_probe_dram.bin" -DPROBE_ONLY
+build_v7 "$OUT/my_write7_gate_dram.bin" -DGATE_ONLY
+no_write_check "$OUT/my_write7_probe_dram.bin.elf"
+no_write_check "$OUT/my_write7_gate_dram.bin.elf"
+${NM:-mipsel-linux-gnu-nm} "$OUT/my_write7_dram.bin.elf" | grep -q ' nand_init_write$' || { echo "REFUSING: v7 production writer lost its write path" >&2; exit 1; }
+for f in my_write6_dram.bin my_write6_probe_dram.bin my_write6_gate_dram.bin \
+         my_write7_dram.bin my_write7_probe_dram.bin my_write7_gate_dram.bin; do
     echo "$(sha256sum < "$OUT/$f" | cut -d' ' -f1)  $(stat -c %s "$OUT/$f")  $f"
 done

@@ -25,7 +25,7 @@ from .buildfs import FileSystem, TreeFS, ArchiveFS, archive_extraction_fs
 from .pseudofs import Archive
 from .reporter import CLIReporter
 
-IMG_SIZE = 100663296         # diskOS image size: 768 NAND blocks (~96 MiB) - fits v2.40's 88 MB rootfs and covers v2.09/v2.28. The NAND writer (my_write6) MUST be built for this many blocks (NLOGBLOCKS=768); the flasher checks the pinned writer's descriptor and dbg[6] so a mismatched writer can't silently truncate. Written to the start of the mtd2 rootfs partition (128 MB); the RO squashfs need not fill it.
+IMG_SIZE = 100663296         # diskOS image size: 768 NAND blocks (~96 MiB) - fits v2.40's 88 MB rootfs and covers v2.09/v2.28. The NAND writer (my_write7) supports up to WR_MAX_BLOCKS=768 and trims trailing zero padding at flash time. Written to the start of the mtd2 rootfs partition (128 MB); the RO squashfs need not fill it.
 
 # Known-good stock rootfs.squashfs, verified out-of-band (NOT trusting the in-zip OTA manifest,
 # which an attacker could modify consistently). A tested firmware whose extracted rootfs does not

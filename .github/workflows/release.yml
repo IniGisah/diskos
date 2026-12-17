@@ -205,7 +205,7 @@ jobs:
             requirements.txt LICENSE NOTICE.md README.md RECOVERY.txt \
             docs/INSTALL.md docs/PRIVACY.md vendor/setup-macos.sh | tar -x -C "$DEST"
           mkdir -p "$DEST/vendor/linux-x86_64"
-          for f in usbboot mksquashfs unsquashfs my_write6_dram.bin disc_spl_lpddr3.bin; do
+          for f in usbboot mksquashfs unsquashfs my_write7_dram.bin disc_spl_lpddr3.bin; do
             cp -a "vendor/linux-x86_64/$f" "$DEST/vendor/linux-x86_64/$f"
           done
 

@@ -155,7 +155,7 @@ notices are not our obligation. Their license texts (for reference) are still li
 
 | Component | Purpose | Notes |
 |---|---|---|
-| **my_write6_dram.bin** | the bad-block-aware DRAM NAND writer run on-device (checks the Disc's firmware before writing) | diskOS project code - source: `flash/my_write6.c`, built by `flash/build_nand.sh` |
+| **my_write7_dram.bin** | the stepwise bad-block-aware DRAM NAND writer run on-device (checks the Disc's firmware base before writing and verifies the full rootfs SHA-256) | diskOS project code - source: `flash/writer/`, built by `flash/build_nand.sh` / `flash/writer/Makefile` |
 | **disc_spl_lpddr3.bin** | Ingenic X2000 USB stage-1 SPL (DRAM init) | **GPL-2.0** - built from source: Ingenic-community/uboot-xburst `1060b516` + our LPDDR3 patches. Corresponding source in `spl-src/`; see `SPL_SOURCE.md`. The binary also includes a roughly 332-byte DDR parameter block captured from the factory configuration. Its vendor-origin provenance remains an unresolved compliance item, as disclosed in `SPL_SOURCE.md`. (No vendor/USBCloner binary is redistributed.) |
 
 ## Python dependencies (Linux/macOS source releases)
@@ -391,7 +391,7 @@ is not distributed here.
 ### License and source notes
 - Full license texts shipped in [`licenses/`](licenses/) (GPL-2.0, LGPL-2.1, BSD, PSF, LVGL-MIT,
   dropbear, Font Awesome OFL/CC-BY) - see [`licenses/README.md`](licenses/README.md).
-- **olegantonyan/discfw** (https://github.com/olegantonyan/discfw, **GPL-3.0-or-later**): SGM41513/CW2217 I2C register mapping (`ui/charger_i2c.c`), AutoEQ text-file parsing and per-device/per-jack EQ workflow (`ui/autoeq.c`, `ui/eqcustom.c`), Broadcom Wi-Fi `wl mpc 1` / BT `wl PM 2` coexistence and TX `pscan`/BR-EDR power optimizations (`ui/wifi.c`, `ui/bt.c`), exFAT `d_type` library scanning optimization (`ui/scanner.c`), and hardware capability cross-references verified on live V2.57 hardware (`docs/HARDWARE.md`, `docs/RE_CATALOGUE.md`).
+- **olegantonyan/discfw** (https://github.com/olegantonyan/discfw, **GPL-3.0-or-later**): SGM41513/CW2217 I2C register mapping (`ui/charger_i2c.c`), AutoEQ text-file parsing and per-device/per-jack EQ workflow (`ui/autoeq.c`, `ui/eqcustom.c`), Broadcom Wi-Fi `wl mpc 1` / BT `wl PM 2` coexistence and TX `pscan`/BR-EDR power optimizations (`ui/wifi.c`, `ui/bt.c`), exFAT `d_type` library scanning optimization (`ui/scanner.c`), hardware capability cross-references verified on live V2.57 hardware (`docs/HARDWARE.md`, `docs/RE_CATALOGUE.md`), and the v7 `kseg0` stepwise SPI-NAND writer architecture, 21-chip SPI-NAND table (`flash/writer/chips.h`), `nandsim` simulator pattern (`flash/writer/sim/nandsim.c`), and X2000 mask-ROM single-wait / pipelined USB transport design (`flash/writer/`, `src/usbboot/usbboot.c`).
 - diskOS is free software under the **GNU GPL v3.0 or later** (`LICENSE`): the installer, the tools
   and the UI in `ui/` (`ui/COPYING`, `licenses/GPL-3.0.txt`). Third-party components keep their own
   licences, as listed in this file. The UI ships with its embedded

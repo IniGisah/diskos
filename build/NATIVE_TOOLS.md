@@ -8,7 +8,7 @@ machines - not just copies of the build host's dynamically-linked binaries.
 |---|---|---|
 | `usbboot` | Ingenic mask-ROM USB loader (the flasher) | Build **static** against libusb compiled `--disable-udev` (drops libudev + libcap; libusb falls back to sysfs enumeration). `usbboot` has **no direct udev symbols**; libusb uses the sysfs backend when udev is disabled. Prefer full-static (musl) or, at minimum, `$ORIGIN/lib` rpath + a bundled `libusb-1.0.so` in `vendor/<tag>/lib/`. Do **not** ship arbitrary host glibc `.so`s or rely on `LD_LIBRARY_PATH` as the primary strategy. |
 | `mksquashfs`, `unsquashfs` | build/extract the rootfs image | Ship **static** squashfs-tools (with lzo support - the stock image uses `-comp lzo`). |
-| `my_write6_dram.bin` | the DRAM NAND writer run on-device | Host-architecture independent MIPS blob (runs on the device). Copy as-is; the installer only runs this exact build (SHA-256 pinned in `flasher.py`). |
+| `my_write7_dram.bin` | the DRAM NAND writer run on-device | Host-architecture independent MIPS blob (runs on the device). Copy as-is; the installer only runs this exact build (SHA-256 pinned in `flasher.py`). |
 | `disc_spl_lpddr3.bin` | X2000 SPL | Same - device blob, copy as-is. |
 
 ## Status
@@ -21,7 +21,7 @@ machines - not just copies of the build host's dynamically-linked binaries.
   `build/stage-release.sh` refuses any dynamic Linux host tool. The shipped tools are static
   against glibc (built with `gcc -static`), so no runtime `.so` is needed; note the
   static glibc/liblzo2/libusb licensing in `../NOTICE.md` and the corresponding source
-  in `../corresponding-source/`. `my_write6_dram.bin` and `disc_spl_lpddr3.bin` are
+  in `../corresponding-source/`. `my_write7_dram.bin` and `disc_spl_lpddr3.bin` are
   device blobs, copied as-is.
 - `vendor/macos-*/` is produced on a Mac by **`vendor/setup-macos.sh`** (compiles
   `usbboot` from `src/usbboot/usbboot.c` against Homebrew libusb, gathers
@@ -47,7 +47,7 @@ squashfs-tools 4.6.1 archive with `corresponding-source/msys2-squashfs.patch`
 (MSYS POSIX branches and little-endian constants), and usbboot from `src/`
 against the pinned libusb 1.0.27 archive using UCRT64 static linking.
 It writes `vendor/windows-x86_64/{mksquashfs.exe,unsquashfs.exe,usbboot.exe,
-bind_winusb.exe,msys-2.0.dll}`, copies `my_write6_dram.bin` and
+bind_winusb.exe,msys-2.0.dll}`, copies `my_write7_dram.bin` and
 `disc_spl_lpddr3.bin` byte for byte from tracked `flash/` inputs, and writes
 `MANIFEST.txt` with native input/output SHA256 hashes,
 source versions and compiler/runtime package versions. Reproduce with the

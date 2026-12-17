@@ -90,7 +90,7 @@ class ValidationRefusalText(unittest.TestCase):
         self.assertTrue(info["nothing_written"])
         self.assertFalse(info["unknown"])
         self.assertEqual(info["action"], action)
-        self.assertNotIn(errors.WAIT_THEN_RECOVER, info["action"])
+        self.assertNotIn(errors.WAIT_THEN_RECOVER_V7, info["action"])
         # A text-only E304 cannot claim that the transfer never started.
         self.assertFalse(gui.error_info(str(error), flashing=True)["nothing_written"])
 
@@ -263,7 +263,7 @@ class AppFlows(unittest.TestCase):
         if accept:
             for cb in _find(dlg, "TCheckbutton"):
                 cb.invoke()                    # the "I understand" gate on destructive dialogs
-            btn = [b for b in _find(dlg, "TButton") if str(b.cget("text")) in ("Proceed", "Begin flash (~20 min)")]
+            btn = [b for b in _find(dlg, "TButton") if str(b.cget("text")) in ("Proceed", "Begin flash (~6 min)")]
         else:
             btn = _find(dlg, "TButton", "Cancel")
         self.assertEqual(len(btn), 1)
@@ -376,7 +376,7 @@ class AppFlows(unittest.TestCase):
         dlg = self._dialog()
         self.assertFalse(app.flashing)
         # Begin stays disabled until the acknowledgement is ticked
-        begin = _find(dlg, "TButton", "Begin flash (~20 min)")[0]
+        begin = _find(dlg, "TButton", "Begin flash (~6 min)")[0]
         self.assertEqual(str(begin.cget("state")), "disabled")
         _find(dlg, "TCheckbutton")[0].invoke()
         begin.invoke()
@@ -657,10 +657,10 @@ class AppFlows(unittest.TestCase):
 
     def test_gate_states_the_action_and_starts_unticked(self):
         _app, dlg = self._open_gate({"action": "install", "variant": "public", "ota": "ON key 9c1e",
-                                     "duration": "about 20 minutes", "consequence": "This rewrites it.",
+                                     "duration": "about 6 minutes", "consequence": "This rewrites it.",
                                      "requires": "The Disc must already run V2.40."})
         text = "\n".join(self._texts(dlg))
-        for want in ("Install diskOS (public)", "ON key 9c1e", "about 20 minutes", "This rewrites it.",
+        for want in ("Install diskOS (public)", "ON key 9c1e", "about 6 minutes", "This rewrites it.",
                      "The Disc must already run V2.40.", "Warning."):
             self.assertIn(want, text)
         ack = _find(dlg, "TCheckbutton")
@@ -962,12 +962,12 @@ class AppFlows(unittest.TestCase):
     def test_flash_elapsed_and_remaining_use_the_engine_expectation(self):
         app = self._make()
         app.state, app.start_time = gui.RUNNING, time.monotonic() - 9999
-        self._emit("phase", name="Flashing (mask-ROM) - about 20 minutes", destructive=True)
+        self._emit("phase", name="Flashing (mask-ROM) - about 6 minutes", destructive=True)
         self._emit("indeterminate", active=True, note="flashing (scan -> erase)", expect_secs=1200)
         self.assertTrue(app.flashing)
         self.assertEqual(str(app.bar["mode"]), "indeterminate")
         self.assertEqual(str(app.status_lbl.cget("text")), "Flashing: scan, erase")
-        self.assertEqual(str(app.phase_lbl.cget("text")), "Writing diskOS to the Disc - about 20 minutes")
+        self.assertEqual(str(app.phase_lbl.cget("text")), "Writing diskOS to the Disc - about 6 minutes")
         self.assertIn("about 20 min left (estimate)", str(app.elapsed_lbl.cget("text")))
         self.assertTrue(str(app.elapsed_lbl.cget("text")).startswith("elapsed 0m0"))   # since the flash began
         now = app._flash_start + 1000
@@ -977,7 +977,7 @@ class AppFlows(unittest.TestCase):
     def test_flashing_screen_says_do_not_unplug_and_blocks_close(self):
         app = self._make()
         app.state = gui.RUNNING
-        self._emit("phase", name="Flashing (mask-ROM) - about 20 minutes", destructive=True)
+        self._emit("phase", name="Flashing (mask-ROM) - about 6 minutes", destructive=True)
         self.assertEqual(app.warn_banner.winfo_manager(), "pack")
         self.assertEqual(str(app.warn_banner.cget("text")), gui.FLASH_KEEP_NOTE)
         self.assertEqual(app.lock_lbl.winfo_manager(), "pack")
@@ -1094,7 +1094,7 @@ class AppFlows(unittest.TestCase):
         self.assertIn("What to do now.", texts)
         self.assertIn("Download the supported FiiO firmware .zip.", texts)                 # display only
         self.assertIn(gui.NOTHING_WRITTEN, texts)
-        self.assertNotIn(errors.WAIT_THEN_RECOVER, "\n".join(texts))                      # not an unknown result
+        self.assertNotIn(errors.WAIT_THEN_RECOVER_V7, "\n".join(texts))                      # not an unknown result
         self.assertTrue(app._details_open)                                                # Details auto-expanded
         self.assertIn("[E226]", app.log.get("1.0", "end"))
         self.assertIn("this firmware version is not supported by this installer", app.log.get("1.0", "end"))   # log keeps engine text
@@ -1106,8 +1106,8 @@ class AppFlows(unittest.TestCase):
         self.assertEqual(gui.display_sentence("this is wrong"), "This is wrong.")
         self.assertEqual(gui.display_sentence("Already fine."), "Already fine.")
         self.assertEqual(gui.display_sentence("ask?"), "Ask?")
-        self.assertEqual(gui.flash_phase_text("Flashing (mask-ROM) - about 20 minutes", "restore"),
-                         "Writing stock firmware to the Disc - about 20 minutes")
+        self.assertEqual(gui.flash_phase_text("Flashing (mask-ROM) - about 6 minutes", "restore"),
+                         "Writing stock firmware to the Disc - about 6 minutes")
         self.assertEqual(gui.flash_phase_text("Extracting stock firmware", "install"), "Extracting stock firmware")
         self.assertEqual(gui.stage_text("flashing (scan -> erase -> program -> verify -> retry)"),
                          "Flashing: scan, erase, program, verify, retry")
@@ -1166,7 +1166,7 @@ class AppFlows(unittest.TestCase):
         texts = self._texts(app.result_box)
         self.assertIn(gui.NOTHING_WRITTEN, texts)
         self.assertIn(error.action, texts)
-        self.assertNotIn(errors.WAIT_THEN_RECOVER, texts)
+        self.assertNotIn(errors.WAIT_THEN_RECOVER_V7, texts)
         self.assertNotIn(gui.WAIT_NOTE, texts)
         self.assertEqual(str(app.phase_lbl.cget("text")), "The flash did not complete")
         self.assertIn("Error E304", str(app.chip.cget("text")))
@@ -1178,14 +1178,13 @@ class AppFlows(unittest.TestCase):
             with self.subTest(code=code):
                 self.calls.clear()
                 app = self._make()
-                self.service_error = errors.FlashError(message, code=code, action=errors.WAIT_THEN_RECOVER)
+                self.service_error = errors.FlashError(message, code=code, action=errors.WAIT_THEN_RECOVER_V7)
                 self.after_confirm = None
                 self._go("/fw/disc.zip")
                 self._finish()
                 self.assertEqual(app.state, gui.FAILED)
                 texts = self._texts(app.result_box)
-                self.assertIn(errors.WAIT_THEN_RECOVER, texts)           # the engine's 25-minute text, verbatim
-                self.assertIn("25 minutes", errors.WAIT_THEN_RECOVER)
+                self.assertIn(errors.WAIT_THEN_RECOVER_V7, texts)
                 self.assertIn(gui.WAIT_NOTE, texts)
                 self.assertIn(gui.display_sentence(message), texts)
                 self.assertIn("Error " + code, str(app.chip.cget("text")))
@@ -1201,7 +1200,7 @@ class AppFlows(unittest.TestCase):
                 for _ in range(20):
                     self.root.update()
                     time.sleep(0.01)
-                self.assertIn(errors.WAIT_THEN_RECOVER, self._texts(app.result_box))
+                self.assertIn(errors.WAIT_THEN_RECOVER_V7, self._texts(app.result_box))
                 self.assertEqual(self.errors, [])
                 self.root.destroy()
 
@@ -1210,16 +1209,16 @@ class AppFlows(unittest.TestCase):
         self.service_error = errors.FlashError("flash result UNKNOWN: x", code="E301")
         self._go("/fw/disc.zip")
         self._finish()
-        self.assertIn(errors.WAIT_THEN_RECOVER, self._texts(app.result_box))
+        self.assertIn(errors.WAIT_THEN_RECOVER_V7, self._texts(app.result_box))
 
     def test_text_only_unknown_failure_is_split_into_message_and_wait_text(self):
         app = self._make()
-        msg = str(errors.FlashError("flash timed out", code="E303", action=errors.WAIT_THEN_RECOVER))
+        msg = str(errors.FlashError("flash timed out", code="E303", action=errors.WAIT_THEN_RECOVER_V7))
         app._fail(msg)
         texts = self._texts(app.result_box)
         self.assertIn("Flash timed out.", texts)
-        self.assertIn(errors.WAIT_THEN_RECOVER, texts)
-        self.assertEqual(sum(errors.WAIT_THEN_RECOVER in t for t in texts), 1)     # not repeated in the message
+        self.assertIn(errors.WAIT_THEN_RECOVER_V7, texts)
+        self.assertEqual(sum(errors.WAIT_THEN_RECOVER_V7 in t for t in texts), 1)     # not repeated in the message
 
     def test_finished_writer_with_host_error_is_not_an_unknown_result(self):
         app = self._make()
@@ -1229,7 +1228,7 @@ class AppFlows(unittest.TestCase):
         self._finish()
         texts = self._texts(app.result_box)
         self.assertIn(errors.RECOVERABLE, texts)
-        self.assertNotIn(errors.WAIT_THEN_RECOVER, "\n".join(texts))
+        self.assertNotIn(errors.WAIT_THEN_RECOVER_V7, "\n".join(texts))
         self.assertEqual(str(app.phase_lbl.cget("text")), "The flash did not complete")
         self.assertIn("Back", self._buttons(app.foot))
 
@@ -1244,7 +1243,7 @@ class AppFlows(unittest.TestCase):
         self._answer(True)
         self._finish()
         self.assertEqual(str(app.phase_lbl.cget("text")), "The flash result is unknown")
-        self.assertIn(errors.WAIT_THEN_RECOVER, self._texts(app.result_box))
+        self.assertIn(errors.WAIT_THEN_RECOVER_V7, self._texts(app.result_box))
         self.assertFalse(app.flashing)
         self.assertEqual(app.warn_banner.winfo_manager(), "")
 
@@ -1283,7 +1282,7 @@ class AppFlows(unittest.TestCase):
         app._handle("progress", {"completed": 62, "total": 100})
         settle()
         yield "building"
-        app._handle("phase", {"name": "Flashing (mask-ROM) - about 20 minutes", "destructive": True})
+        app._handle("phase", {"name": "Flashing (mask-ROM) - about 6 minutes", "destructive": True})
         app._handle("indeterminate", {"active": True, "note": "flashing (scan -> erase -> program -> verify -> retry)",
                                       "expect_secs": 1200})
         app._toggle_details(True)
@@ -1308,8 +1307,8 @@ class AppFlows(unittest.TestCase):
         app.flashing = True
         app._fail(str(errors.FlashError("flash timed out - the device stopped responding after 33 min (it most "
                                         "likely reset mid-flash). Result UNKNOWN.", code="E303",
-                                        action=errors.WAIT_THEN_RECOVER)),
-                  {"code": "E303", "action": errors.WAIT_THEN_RECOVER,
+                                        action=errors.WAIT_THEN_RECOVER_V7)),
+                  {"code": "E303", "action": errors.WAIT_THEN_RECOVER_V7,
                    "message": "flash timed out - the device stopped responding after 33 min (it most likely "
                               "reset mid-flash). Result UNKNOWN."})
         settle()
@@ -1354,7 +1353,7 @@ class AppFlows(unittest.TestCase):
                 app = self._make(scaling=scaling)
                 self.confirm_summary = {
                     "action": "install", "variant": "dev", "ota": "ON (accepts updates signed by the baked root "
-                    "key, key sha256 9c1e5ab27f40d3e8...)", "duration": "about 20 minutes",
+                    "key, key sha256 9c1e5ab27f40d3e8...)", "duration": "about 6 minutes",
                     "consequence": service.INSTALL_CONSEQUENCE,
                     "requires": "The Disc must already run FiiO's full V2.40 (recovery 17) (kernel + recovery). "
                                 "The writer checks this before changing anything and stops with nothing written "

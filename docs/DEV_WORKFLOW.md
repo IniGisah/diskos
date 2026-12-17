@@ -106,7 +106,7 @@ Flash your custom UI with the installer:
 ```
 
 `--ui` overrides the bundled UI binary, so you can flash your own build. This is a mask-ROM write and
-takes about 20 minutes. The installer prompts for confirmation before it writes; add `-y` only when you
+takes about 6 minutes (often faster on updates because unchanged NAND blocks are skipped). The installer prompts for confirmation before it writes; add `-y` only when you
 deliberately want to skip that prompt (for example in a script), since it rewrites the root filesystem.
 
 On Linux, if the bundled squashfs tools fail their capability check, the installer checks a complete
