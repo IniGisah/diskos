@@ -32,6 +32,9 @@ CATALOGUE = MappingProxyType({
     '257': Firmware(
         'https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20260909_v257.zip',
         105680009, '2bfad000609440bcbf492468e9e5f8f3d5e0bade797323431a15b5755688bfcf', 'FiiO V2.57'),
+    '273': Firmware(
+        'https://fiio-firmware.fiio.net/DISC/SNOWSKY_DISC_update_20261216_v273.zip',
+        106704739, 'ea48a14a4867495ed0867ce7c123819b64db42a98fbe29f5a36c097cf5cd8b63', 'FiiO V2.73'),
 })
 
 

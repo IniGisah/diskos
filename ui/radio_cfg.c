@@ -120,6 +120,7 @@ static const radio_fw_caps_t TABLE[] = {
     { 228, RADIO_CAP_CMD_BT | RADIO_CAP_CMD_WIFI,  0,       0,     0,      RADIO_UV_WIFI_PERSIST | RADIO_UV_BOOT_RULE },
     { 240, RADIO_CAP_CMD_BT | RADIO_CAP_CMD_WIFI,  1,       0,     0,      0 },
     { 257, RADIO_CAP_CMD_BT | RADIO_CAP_CMD_WIFI,  1,       0,     1,      0 },
+    { 273, RADIO_CAP_CMD_BT | RADIO_CAP_CMD_WIFI,  1,       0,     1,      0 },
 };
 
 const radio_fw_caps_t *radio_fw_caps(int ver){

@@ -333,3 +333,21 @@ PO_PRE_VOL ; PO_VOL ; PRE_VOL ; TREBLE ; BASS ; LO_DISABLE ; OS_MODE ; DSD_DECOD
 
 ## Reply frames
 ~102 `axxx` player->UI frames. Known: a639=EQ data, a706=net status, a1=position, a2=state, a714=volume, aa1b=UAC srate, a644=now-playing JSON, a704/a705=wifi status, a6c*=BT. Most undocumented.
+
+## V2.73 Additions (Verified from Official `SNOWSKY_DISC_update_20261216_v273.zip`)
+All 40 existing V2.57 `mq_player` IPC tags retain identical handler bindings in V2.73 Table A (`0x008849d0`). New V2.73 interfaces:
+
+- **Custom EQ Name Sync (`0677` / `0627`)**:
+  - `0677` (`SET_MULTI_EQ_NAME`) frame: `067700200000<start2><end2><16-hex-ASCII>` (`start = end = (slot - 107) & 0xFF`, so `USER1` = `0xA0` .. `USER10` = `0xA9`; 8 ASCII bytes padded with `0x20`). Verified from V2.73 `mq_ui@0x46e940..0x46e9f4`.
+  - Updates `PEQ.STYLE_NAME` for stock UI and FiiO LINK sync.
+- **Third-Party App Handover (`/run/fiio-apps/launch`)**:
+  - Registry: `/usr/data/fiio/third_party_apps.json` (JSON array of `{path, name, icon, self_audio, power_manage, long_press_exit}` where the last 3 are booleans).
+  - Launch request: atomic 4-line file `/run/fiio-apps/launch`: `<exec_path>\n<self|managed>\n<y|n>\n<y|n>\n`.
+  - `fiio_init.sh` stops the UI + `mq_player` (`stop_fiio handover`), runs `mq_player --app ./<exec> <audio> <power> <longpress>` while feeding `cmd_watchdog`, and calls `start_fiio third_party_return` on exit.
+- **Power-Off Charging (`S22chargeanim` + `/usr/data/power_off_mark`)**:
+  - V2.73 `mq_player` writes `/usr/data/power_off_mark` inside `echo_sys_control.c` prior to `poweroff -f`; `/etc/init.d/S22chargeanim` runs `/usr/bin/charge_anim` at boot before `S96`/`S97`/`S98`.
+- **Custom Home Background**:
+  - Image: `/usr/data/fiio/system_background.png` (360×360 PNG).
+  - Config: `/usr/data/fiio/system_background.conf` (`<enabled 0|1> <overlay_pct>`).
+- **DSD256 / D2P**:
+  - `SYSCONFIG.DSD_MODE` is managed internally by V2.73 `mq_player` (`DSD_MODE_D2P` / `init_dsd2pcm_params`); no separate IPC setter tag is bound in Table A (`0651`/`0652` are NULL, `0655` is `LIGTH_ON_TIME` key 6).

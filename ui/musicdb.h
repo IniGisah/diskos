@@ -2,6 +2,7 @@
 /* Copyright (C) 2026 diskOS contributors */
 #ifndef MUSICDB_H
 #define MUSICDB_H
+#include <stddef.h>
 #include "track_path.h"
 
 #define MDB_MAX_SONGS   1500
@@ -283,6 +284,8 @@ int  mdb_set_peq(int style_preset, double master_gain, const char *params_json);
  * Returns 1 if the slot row exists, 0 if not. gains_out must hold >=10 ints. */
 int  mdb_get_peq(int style_preset, int *master_out, int *gains_out);   /* 1=found, 0=no slot (flat is real), -1=read FAILED */
 int  mdb_peq_is_graphic(int style_preset);   /* 1=graphic-editable (or empty), 0=parametric (don't overwrite), -1=read failed */
+int  mdb_peq_get_name(int style_preset, char *buf, size_t cap);   /* PEQ.STYLE_NAME; 1=found, 0=empty/absent */
+int  mdb_sysconfig_dsd_mode(void);            /* SYSCONFIG.DSD_MODE (0=None,1=Native,2=DoP,3=D2P), -1 unreadable */
 
 /* Complete validated V2.57 graphic row; 1=valid, 0=protected/missing, -1=read failed.
  * Q is retained verbatim; positions and frequencies must match the graphic layout. */

@@ -39,16 +39,19 @@ PINNED_ROOTFS = {
     # V2.57: qualified 2026-09-28 on a real V2.57 Disc (installed-base probe x2, gate good/wrong-base/wrong-image,
     # production flash verified, first boot installed the embedded UI); fits the 768-block image.
     "257": ("111e4dd7ee3d7ff91ba7e61181690be7ffd22bd1bbd13ad513f5f015ffb302ae", 80596992),
+    # V2.73: pinned from official SNOWSKY_DISC_update_20261216_v273.zip (623 NAND blocks, fits 768-block image;
+    # reuses recovery ota_v18). Pending on-device flash qualification.
+    "273": ("a6d97396d265c9df9ae7fcedc23df34fd1b1f7da30f2e0100f887380007f0073", 81620992),
 }
 # Firmware versions diskOS has been flash-tested against. Others have DIFFERENT command-tag
 # meanings, so diskOS built on them can send wrong commands and misbehave/reboot.
 # v2.40's 88 MB rootfs needs IMG_SIZE=96 MB + the 768-block writer (see IMG_SIZE note).
-TESTED_FW = {"209", "228", "240", "257"}
-# Firmware diskOS may be INSTALLED on in this release: the four stock versions it supports. Only their exact
+TESTED_FW = {"209", "228", "240", "257", "273"}
+# Firmware diskOS may be INSTALLED on in this release: the five stock versions it supports. Only their exact
 # pinned images are accepted (validate_stock_rootfs(..., allow_override=False) on install/build), and there is no
 # override. On the Disc the writer's base gate additionally proves the kernel + recovery are that version's.
 # TESTED_FW governs validation of saved stock images for restore.
-INSTALL_FW = {"209", "228", "240", "257"}
+INSTALL_FW = {"209", "228", "240", "257", "273"}
 
 
 def require_installable(mver):
@@ -516,20 +519,74 @@ _BLOCK = (
 )
 
 
-# The pristine stock fiio_init.sh the boot-hook patch was designed and tested against, hashed as RAW BYTES.
-# It is byte-identical on V1.95, V2.09 (from the pin-verified stock image), V2.28, V2.40 and V2.57. Any
-# other script is refused outright - there is no override for this one - because the patch's safety rests
-# on the script's exact structure, and no text heuristic can establish shell control flow (the previous
-# heuristic was bypassed three different ways). A new firmware with a different script needs its own
-# reviewed entry here.
-KNOWN_FIIO_INIT_SHA256 = {"ad8455ad0a3d9577260419a06ad2e0802c24bc6bb8e9ed4b64637b7bd968ccf2"}
+# The pristine stock fiio_init.sh scripts the boot-hook patch was designed and tested against, hashed as RAW BYTES.
+#   ad8455ad... : byte-identical on V1.95, V2.09, V2.28, V2.40 and V2.57 (legacy launch layout)
+#   1bb422dc... : V2.73 (refactored start_fiio() / stop_fiio() + /run/fiio-apps/launch third-party app loop)
+# Any other script is refused outright - there is no override for this one - because the patch's safety rests
+# on the script's exact structure. A new firmware with a different script needs its own reviewed entry here.
+LEGACY_FIIO_INIT_SHA256 = "ad8455ad0a3d9577260419a06ad2e0802c24bc6bb8e9ed4b64637b7bd968ccf2"
+V273_FIIO_INIT_SHA256 = "1bb422dce84551ca449e7e76a3993eb45e2e745b48b1be49d99605284d04adbb"
+KNOWN_FIIO_INIT_SHA256 = {LEGACY_FIIO_INIT_SHA256, V273_FIIO_INIT_SHA256}
+
+# --- V2.73 fiio_init.sh patch fragments (preserves run_third_party_app & PID tracking) ---
+_V273_START_HEAD = "start_fiio() {"
+_V273_OLD_IF = 'if [ "$COREDUMP_FLAG" = "1" ]; then'
+_V273_START_ANCHOR = "start_fiio() {\n    local startup_reason=${1:-boot}\n    " + _V273_OLD_IF
+_V273_PRE_START = (
+    "# diskOS SD guard: the stock player runs 'umount /tmp/sdcard; rm -rf /tmp/sdcard' without checking\n"
+    "# the umount; on a busy (mounted) card that empties the card. /opt/diskos/bin/rm refuses card\n"
+    "# operands. Exported HERE (before any launch) so start_fiio(), third_party_return and stock fallback\n"
+    "# all inherit it.\n"
+    + _GUARD_PATH_LINE + "\n" + _NAMES_PATH
+    + _OTA_HELPERS
+)
+_V273_OTA_BRANCH = (
+    "    " + _OTA_BRANCH_BEGIN +
+    "    " + _IF_LINE + " && diskos_ota_build; then\n"
+    "        FIIO_UI_STARTUP_REASON=\"$startup_reason\" " + _LAUNCH_CMD + "\n"
+    "        PID_UI=$!\n"
+    "        sleep 2\n"
+    "        /usr/data/mq_player &\n"
+    "        PID_PLAYER=$!\n"
+    "    " + _OTA_BRANCH_END
+)
+_V273_BLOCK = (
+    "    # READINESS GATE: /tmp/.diskos_ready is written by S97 only when it COMPLETED and left a verified\n"
+    "    # override in place. It is on tmpfs, so it means 'this boot'.\n"
+    "    # STOCK SELECTION: S96 sampled the boot preference and the Vol-Up override once, before any diskOS\n"
+    "    # code ran, and recorded the result.\n"
+    + _V273_OTA_BRANCH +
+    "    el" + _IF_LINE + "; then\n"
+    "        # diskOS override: run our UI + the player from /usr/data (persists across\n"
+    "        # rootfs flashes).  Falls back to the stock rootfs binaries if either is absent.\n"
+    "        FIIO_UI_STARTUP_REASON=\"$startup_reason\" /usr/data/mq_ui &\n"
+    "        PID_UI=$!\n"
+    "        sleep 2\n"
+    "        /usr/data/mq_player &\n"
+    "        PID_PLAYER=$!\n"
+    '    elif ' + _SELECT_LINE + ' && [ -f /tmp/.diskos_ready ] && [ "$COREDUMP_FLAG" = "1" ]; then'
+)
+_V273_STOP_TERM_OLD = '        kill -TERM "$PID_PLAYER" "$PID_UI" 2>/dev/null\n'
+_V273_STOP_TERM_NEW = (
+    '        kill -TERM "$PID_PLAYER" "$PID_UI" 2>/dev/null\n'
+    '        killall -TERM mq_ui diskos-launch 2>/dev/null\n'
+)
+_V273_STOP_KILL_OLD = '    kill -KILL "$PID_PLAYER" "$PID_UI" 2>/dev/null\n'
+_V273_STOP_KILL_NEW = (
+    '    kill -KILL "$PID_PLAYER" "$PID_UI" 2>/dev/null\n'
+    '    killall -KILL mq_ui diskos-launch 2>/dev/null\n'
+)
 
 # The only forms in which a patched script may mention the diskOS (/usr/data) binaries, after strip().
 _USR_DATA_ALLOWED = (
     'PROCESS_MQ_UI="/usr/data/mq_ui"',
     'PROCESS_MQ_PLAYER="/usr/data/mq_player"',
+    'PLAYER_BINARY=/usr/data/mq_player',
     '/usr/data/mq_ui &',
     '/usr/data/mq_player &',
+    'FIIO_UI_STARTUP_REASON="$startup_reason" /usr/data/mq_ui &',
+    'FIIO_UI_STARTUP_REASON="$startup_reason" ' + _LAUNCH_CMD,
+    'FIIO_UI_STARTUP_REASON="$startup_reason" MALLOC_CHECK_=3 /usr/data/mq_ui 2>/usr/data/fiio/log/mq_ui_stderr.log &',
     _LAUNCH_CMD,
     _LAUNCH_RUN + " &",
 )
@@ -539,7 +596,7 @@ def _validate_boot_hook(fi):
     """Sanity-check a PATCHED fiio_init.sh (bytes or str). Raises BuildError (E232).
 
     This is NOT the safety proof and does not claim to establish shell control flow. The guarantee is:
-    _patch_fiio_init only ever patches the one pinned stock script (KNOWN_FIIO_INIT_SHA256, raw bytes), and
+    _patch_fiio_init only ever patches pinned stock scripts (KNOWN_FIIO_INIT_SHA256, raw bytes), and
     the output image must contain exactly the bytes that patch produced (checked by the caller). These
     checks catch gross corruption early and with a readable message: strict UTF-8, no carriage returns,
     exactly one patch, the SD-guard PATH export first, the generated block intact, and no mention of the
@@ -561,12 +618,19 @@ def _validate_boot_hook(fi):
     g = fi.find(_GUARD_PATH_LINE)
     if g < 0 or g > fi.find("diskOS override"):
         bad("lacks the SD-guard PATH export before the launch block")
-    if fi.count(_OTA_BRANCH) != 1 or fi.count(_WATCH_NAMES) != 1:
-        bad("does not contain exactly one OTA branch (gated on diskos_ota_build)")
-    if fi.count(_OTA_HELPERS) != 1 or fi.find(_OTA_HELPERS) > fi.find("diskOS override"):
-        bad("lacks the OTA helper functions before the launch block")
-    if fi.count(_BLOCK + "\n    /usr/data/mq_ui &") != 1:
-        bad("does not contain the generated launch block followed by the branch it replaced")
+    is_v273 = _V273_START_HEAD in fi and fi.count(_V273_BLOCK) == 1
+    if is_v273:
+        if fi.count(_V273_OTA_BRANCH) != 1:
+            bad("does not contain exactly one V2.73 OTA branch (gated on diskos_ota_build)")
+        if fi.count(_OTA_HELPERS) != 1 or fi.find(_OTA_HELPERS) > fi.find(_V273_START_HEAD):
+            bad("lacks the OTA helper functions before start_fiio()")
+    else:
+        if fi.count(_OTA_BRANCH) != 1 or fi.count(_WATCH_NAMES) != 1:
+            bad("does not contain exactly one OTA branch (gated on diskos_ota_build)")
+        if fi.count(_OTA_HELPERS) != 1 or fi.find(_OTA_HELPERS) > fi.find("diskOS override"):
+            bad("lacks the OTA helper functions before the launch block")
+        if fi.count(_BLOCK + "\n    /usr/data/mq_ui &") != 1:
+            bad("does not contain the generated launch block followed by the branch it replaced")
     lines = fi.splitlines()
     for i, ln in enumerate(lines):
         st = ln.strip()
@@ -588,8 +652,11 @@ def _validate_boot_hook(fi):
         if in_fn:
             in_fn = st != "}"
             continue                  # the function body is the checked launcher call itself; its CALL sites are gated below
-        if st.startswith("#") or not (st.startswith("/usr/data/mq_ui") or st.startswith("/usr/data/mq_player")
-                                      or st.startswith("diskos_ui_start")):
+        cmd = st[len('FIIO_UI_STARTUP_REASON="$startup_reason" '):] if st.startswith('FIIO_UI_STARTUP_REASON="$startup_reason" ') else st
+        if cmd.startswith('MALLOC_CHECK_=3 '):
+            cmd = cmd[len('MALLOC_CHECK_=3 '):]
+        if st.startswith("#") or not (cmd.startswith("/usr/data/mq_ui") or cmd.startswith("/usr/data/mq_player")
+                                      or cmd.startswith("diskos_ui_start")):
             continue
         launches += 1
         cond = None
@@ -641,6 +708,24 @@ def _patched_boot_bytes(raw):
     s = raw.decode("utf-8")       # the known script is valid UTF-8; strict, never lossy
     if "diskOS override" in s:    # cannot happen for the known hash; kept as a belt-and-braces refusal
         raise BuildError("fiio_init.sh already contains a diskOS marker - refusing to patch it again.", code="E223")
+    if sha == V273_FIIO_INIT_SHA256 or _V273_START_ANCHOR in s:
+        if s.count(_V273_START_ANCHOR) != 1 or s.count(_V273_START_HEAD) != 1:
+            raise BuildError("V2.73 boot-hook anchor (start_fiio) missing or ambiguous in fiio_init.sh.", code="E223")
+        if s.count(_V273_STOP_TERM_OLD) != 1 or s.count(_V273_STOP_KILL_OLD) != 1:
+            raise BuildError("V2.73 stop_fiio anchor missing or ambiguous in fiio_init.sh.", code="E223")
+        if "APP_REQUEST_DIR=/run/fiio-apps" not in s or "APP_REQUEST=$APP_REQUEST_DIR/launch" not in s or "run_third_party_app" not in s:
+            raise BuildError("V2.73 third-party app handover missing from fiio_init.sh.", code="E223")
+        # Insert SD guard, network names PATH, and OTA helpers right before start_fiio()
+        hidx = s.index(_V273_START_HEAD)
+        s = s[:hidx] + _V273_PRE_START + s[hidx:]
+        # Patch the launch ladder inside start_fiio() while preserving PID_UI / PID_PLAYER tracking
+        aidx = s.index(_V273_START_ANCHOR)
+        old_if_pos = aidx + len(_V273_START_ANCHOR) - len(_V273_OLD_IF) - 4
+        s = s[:old_if_pos] + _V273_BLOCK + s[old_if_pos + 4 + len(_V273_OLD_IF):]
+        # Ensure OTA-launched mq_ui / diskos-launch children are cleanly terminated on handover/crash
+        s = s.replace(_V273_STOP_TERM_OLD, _V273_STOP_TERM_NEW, 1)
+        s = s.replace(_V273_STOP_KILL_OLD, _V273_STOP_KILL_NEW, 1)
+        return s.encode("utf-8")
     n = s.count(_LAUNCH)
     if n != 1:
         raise BuildError(

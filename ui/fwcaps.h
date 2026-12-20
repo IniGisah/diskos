@@ -49,6 +49,12 @@ int fw_folder_jump_settable(void);    /* 0687 = folder jump (V2.28/V2.40/V2.57) 
 int fw_track_display_settable(void);  /* 064d = track display (V2.40/V2.57) */
 int fw_has_usb_audio_out(void);       /* 1 = firmware supports external USB Audio host mode (0642 5 + 0666 3) */
 
+/* V2.73+ capabilities */
+int fw_has_third_party_apps(void);    /* 1 = /run/fiio-apps/launch + third_party_apps.json handover */
+int fw_has_eq_name_sync(void);        /* 1 = 0677 SET_MULTI_EQ_NAME / 0627 GET_MULTI_EQ_NAME */
+int fw_has_dsd_d2p(void);             /* 1 = DSD_MODE_D2P + DSD256 support */
+int fw_has_poweroff_charge(void);     /* 1 = mq_player writes power_off_mark for S22chargeanim */
+
 /* Initial receiver target only; older/unknown firmware has no qualified contract. */
 int fw_airplay_receiver(void);
 /* Beam interlock (cast_handoff.h local_lock): 0657000C0002 keeps the stock play/pause key from starting the Disc while a song

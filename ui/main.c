@@ -1643,7 +1643,7 @@ int ui_set_source_mode(int mode){
     }
     if(mode < 0 || mode > 4) return -1;
     int v = fw_os_ver();
-    if(v != 209 && v != 228 && v != 240 && v != 257){
+    if(v != 209 && v != 228 && v != 240 && v != 257 && v != 273){
         ui_toast("Source switching unavailable on this firmware"); return -1;
     }
     if(ui_source_switch_pending()){ ui_toast("Storage is switching"); return -1; }
@@ -5064,7 +5064,7 @@ static int sender_keys(void){
     attempt = current; last_source = source;
     if(g_key_fd < 0 && (!tried || (int32_t)(lv_tick_get() - retry_at) >= 0)){
         tried = 1; retry_at = lv_tick_get() + 5000u;
-        if(fw_os_ver() == 257){
+        if(fw_os_ver() == 257 || fw_os_ver() == 273){
             for(int i = 0; i < 8 && g_key_fd < 0; i++){
                 char path[80], name[32]; snprintf(path, sizeof path, "/sys/class/input/event%d/device/name", i);
                 FILE *f = fopen(path, "r"); if(!f) continue;
@@ -5626,7 +5626,7 @@ int main(int argc, char **argv){
         bt_prepare_tick();
         route_resume_tick();
         ipc_bt_autonext_poll(lv_tick_get(),
-            fw_os_ver() == 257 && g_route_mac[0] && ui_get_source_mode() == 0 &&
+            (fw_os_ver() == 257 || fw_os_ver() == 273) && g_route_mac[0] && ui_get_source_mode() == 0 &&
             !ui_receiver_in_use() && !ui_cast_session_active() && !local_start_blocked() &&
             modes_output_route() == OUT_INTERNAL && !cfg_get_int("spdif", 0) &&
             !modes_output_busy() && !ui_player_settling(), cfg_get_int("gapless", -1));

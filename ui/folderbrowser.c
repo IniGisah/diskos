@@ -13,6 +13,9 @@
 #include "modes.h"
 #include "artcache.h"
 #include "i18n.h"
+#include "fwcaps.h"
+#include "thirdparty_apps.h"
+#include "ui_dialog.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,9 +57,10 @@
  * unlimited would need a row-recycling virtual list, which this device's RAM does not favour. */
 #define FB_MAX_ENTRIES 4000
 
-#define FB_K_AUDIO 0
-#define FB_K_ISO   1     /* SACD image the library has IS_ISO rows for: opens its tracks */
-#define FB_K_CUE   2     /* .cue sheet: opens the tracks of the file(s) it names */
+#define FB_K_AUDIO   0
+#define FB_K_ISO     1     /* SACD image the library has IS_ISO rows for: opens its tracks */
+#define FB_K_CUE     2     /* .cue sheet: opens the tracks of the file(s) it names */
+#define FB_K_APPJSON 3     /* V2.73 third-party app manifest (app.json) */
 typedef struct {
     char name[FB_NAMELEN];
     int  is_dir;
@@ -177,8 +181,9 @@ static void fb_scan_leased(const char *dir, fb_result_t *res){
             }
             if(is_dir != (pass == 0)) continue;               /* pass 0 = dirs only, pass 1 = files only */
             int kind = FB_K_AUDIO;
-            if(!is_dir && !fb_is_audio(nm)){                  /* files: audio we can play, indexed .iso images, .cue sheets */
-                if(fb_has_ext(nm, ".cue")) kind = FB_K_CUE;
+            if(!is_dir && !fb_is_audio(nm)){                  /* files: audio we can play, indexed .iso images, .cue sheets, V2.73 app.json */
+                if(fw_has_third_party_apps() && strcmp(nm, "app.json") == 0) kind = FB_K_APPJSON;
+                else if(fb_has_ext(nm, ".cue")) kind = FB_K_CUE;
                 else if(fb_has_ext(nm, ".iso")){
                     char ip[FB_MAXPATH];
                     int pn = snprintf(ip, sizeof ip, "%s/%s", dir, nm);
@@ -392,10 +397,14 @@ static void fb_bind(row_slot_t *s, int fresh){
     } else {
         lv_obj_add_flag(s->tile, LV_OBJ_FLAG_HIDDEN);
         lv_obj_remove_flag(ic, LV_OBJ_FLAG_HIDDEN);
-        lv_label_set_text(ic, en->is_dir ? LV_SYMBOL_DIRECTORY : LV_SYMBOL_AUDIO);
+        lv_label_set_text(ic, en->is_dir ? LV_SYMBOL_DIRECTORY
+                            : en->kind == FB_K_APPJSON ? LV_SYMBOL_DOWNLOAD
+                            : LV_SYMBOL_AUDIO);
         lv_obj_set_pos(ic, 10, 14);
         lv_obj_set_style_text_font(ic, TF(UI_16), 0);
-        lv_obj_set_style_text_color(ic, en->is_dir ? TC(FOLDER_ICON) : TC(TEXT_MUTED), 0);
+        lv_obj_set_style_text_color(ic, en->is_dir ? TC(FOLDER_ICON)
+                                      : en->kind == FB_K_APPJSON ? TC(ACCENT_PRIMARY)
+                                      : TC(TEXT_MUTED), 0);
         lv_obj_set_pos(nm, 40, 14);
         lv_obj_set_size(nm, en->is_dir ? 194 : 216, 20);
     }
@@ -715,12 +724,73 @@ static void fb_play_iso(const char *name){
     fb_play_tracks(paths, 1);
 }
 
+static ui_dialog_t g_tp_install_dlg;
+static char g_tp_install_dir[FB_MAXPATH];
+
+static void fb_tp_dlg_close(void){
+    if(g_tp_install_dlg.scrim) lv_obj_delete(g_tp_install_dlg.scrim);
+    memset(&g_tp_install_dlg, 0, sizeof g_tp_install_dlg);
+    g_tp_install_dir[0] = '\0';
+}
+
+static void fb_tp_cancel_cb(lv_event_t *e){
+    (void)e;
+    fb_tp_dlg_close();
+}
+
+static void fb_tp_confirm_cb(lv_event_t *e){
+    (void)e;
+    char dir[FB_MAXPATH];
+    snprintf(dir, sizeof dir, "%s", g_tp_install_dir);
+    fb_tp_dlg_close();
+    if(!dir[0]) return;
+    tp_app_t installed;
+    char err[128];
+    if(tp_apps_install_dir(dir, &installed, err, sizeof err) == 0){
+        char msg[160];
+        snprintf(msg, sizeof msg, "Installed %s", installed.name);
+        ui_toast(msg);
+        apps_reload();
+    } else {
+        ui_toast(err[0] ? err : "Install failed");
+    }
+}
+
+static void fb_prompt_install_app(void){
+    tp_manifest_t m;
+    char err[128];
+    if(tp_parse_manifest_dir(g_dir, &m, err, sizeof err) != 0){
+        ui_toast(err[0] ? err : "Invalid app.json");
+        return;
+    }
+    fb_tp_dlg_close();
+    snprintf(g_tp_install_dir, sizeof g_tp_install_dir, "%s", g_dir);
+    int exists = tp_apps_is_installed(m.exec_path);
+    ui_dialog_cfg_t cfg = { .width = 296, .margin = 6, .scrim = 1, .actions = 2, .fit_width = 1 };
+    g_tp_install_dlg = ui_dialog_create(lv_layer_top(), &cfg);
+    lv_obj_t *t = ui_dialog_label(&g_tp_install_dlg, exists ? "Update App?" : "Install App?");
+    lv_obj_set_style_text_font(t, TF(UI_16), 0);
+    lv_obj_set_style_text_color(t, TC(TEXT_PRIMARY), 0);
+    char body[256];
+    snprintf(body, sizeof body, "%s\n%s (%s, pwr:%s)",
+             m.name, m.executable,
+             m.self_audio ? "self audio" : "managed",
+             m.power_manage ? "y" : "n");
+    lv_obj_t *b = ui_dialog_label(&g_tp_install_dlg, body);
+    lv_obj_set_style_text_font(b, TF(UI_14), 0);
+    lv_obj_set_style_text_color(b, TC(TEXT_MUTED), 0);
+    ui_dialog_button(&g_tp_install_dlg, "Cancel", THEME_CLR_SURFACE_PRESSED, fb_tp_cancel_cb, "fb.tp_cancel");
+    ui_dialog_button(&g_tp_install_dlg, exists ? "Update" : "Install", THEME_CLR_ACCENT_EMPHASIS, fb_tp_confirm_cb, "fb.tp_install");
+    ui_dialog_finalize(&g_tp_install_dlg);
+}
+
 static void fb_row_cb(lv_event_t *e){
     if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
     int i = row_slot_index(lv_event_get_user_data(e));
     if(i < 0 || i >= g_nent) return;
     fb_entry_t *en = &g_ent[i];
     if(en->is_dir) fb_descend(en->name);
+    else if(en->kind == FB_K_APPJSON) fb_prompt_install_app();
     else if(en->kind == FB_K_ISO) fb_play_iso(en->name);
     else if(en->kind == FB_K_CUE) fb_play_sheet(en->name);
     else           fb_play(en->name);

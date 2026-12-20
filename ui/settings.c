@@ -35,6 +35,7 @@
 #include "custom_saver_db.h"
 #include "custom_picker_ui.h"
 #include "custom_saver_overlay.h"
+#include "custom_home_bg.h"
 #include "sqlite3.h"
 #include "procrun.h"
 #include "wifi.h"
@@ -124,6 +125,44 @@ void ui_set_maxvol(int v);
 void ui_set_balance(int v);
 
 static void apply_open_colorpick(int v){ (void)v; colorpick_open(); }   /* seed sliders from cfg + open */
+extern void ui_power_beams_end(void);
+extern void home_refresh_custom_bg(void);
+static const char *const OPT_HOMEBG[] = { "Theme Default", "Custom" };
+static void apply_home_bg_mode(int v){
+    if(v == 1 && !custom_home_bg_has_image()){
+        ui_toast("Choose a home image first");
+        cfg_set_int("home_bg_mode", 0);
+        return;
+    }
+    custom_home_bg_write(v == 1, cfg_get_int("home_bg_overlay", 40));
+    home_refresh_custom_bg();
+}
+static void apply_home_bg_overlay(int v){
+    int en = custom_home_bg_enabled();
+    custom_home_bg_write(en, v);
+    home_refresh_custom_bg();
+}
+static void apply_home_bg_pick(int v){ (void)v; custom_home_bg_open_picker(); }
+static void apply_return_stock(int v){
+    (void)v;
+    const char *ef = getenv("DISKOS_APP_EXIT_FILE");
+    if(!ef || !ef[0]) ef = "/tmp/.diskos_app_exit";
+    ui_power_beams_end();
+    sync();
+    FILE *f = fopen(ef, "w");
+    if(f){ fputs("exit\n", f); fflush(f); fclose(f); }
+    ui_toast("Returning to stock UI...");
+    exit(0);
+}
+static const char *dsd_mode_label(void){
+    int m = mdb_sysconfig_dsd_mode();
+    if(fw_has_dsd_d2p() && (m < 0 || m == 3)) return "D2P (DSD256)";
+    if(m == 1) return "Native";
+    if(m == 2) return "DoP";
+    if(m == 3) return "D2P";
+    if(m == 0) return "Off";
+    return "Auto";
+}
 static void apply_debug_mode(int v){ (void)v; debug_open(); }           /* Settings -> Device -> Debug Mode */
 static void apply_artwork_manager(int v){ (void)v; artmgr_open(); }
 static void apply_clear_artcache(int v){ (void)v; artmgr_confirm_clear_dialog(); }
@@ -883,6 +922,7 @@ static const setting_t TABLE[] = {
     { "Audio", "Sound", "DRE",         ST_TOGGLE, "audio_dre",    0,0,0, OPT_DRE, 2, NULL, apply_dre, 1,
       "Dynamic Range Enhancement" },
     { "Audio", "Sound", "Gapless",     ST_TOGGLE, "gapless",      0,0,0, OPT_DRE, 2, NULL, apply_gapless, 0 },
+    { "Audio", "Sound", "DSD Mode",    ST_READONLY, "dsd_mode_ro", 0,0,0, NULL, 0, NULL, NULL, 0, "Stock player DSD output mode" },
 #ifdef DISKOS_TEST_OUTPUTS   /* device-unverified: test builds only */
     { "Audio", "Sound", "SPDIF Output", ST_TOGGLE, "spdif",   0,1,1, NULL,0, NULL, apply_spdif, 0 },
 #endif
@@ -909,6 +949,9 @@ static const setting_t TABLE[] = {
     { "Display", "Appearance", "Animations",  ST_TOGGLE, "anim",      0,1,1, NULL, 0, NULL, apply_anim, 1 },
     { "Display", "Music and Home", "Now Playing", ST_CHOICE, "np_style",   0,0,0, OPT_NPSTYLE, 2, NULL, apply_np_style, 0 },
     { "Display", "Music and Home", "Weather on Home", ST_TOGGLE, "weather_on", 0,1,1, NULL, 0, NULL, apply_weather, 1 },
+    { "Display", "Music and Home", "Home Background", ST_CHOICE, "home_bg_mode", 0,0,0, OPT_HOMEBG, 2, NULL, apply_home_bg_mode, 0 },
+    { "Display", "Music and Home", "Choose Home Image", ST_ACTION, NULL, 0,0,0, NULL,0, LV_SYMBOL_RIGHT, apply_home_bg_pick, 0 },
+    { "Display", "Music and Home", "Home Overlay", ST_SLIDER, "home_bg_overlay", 0,90,10, NULL,0, NULL, apply_home_bg_overlay, 40 },
     { "Display", "Screensaver", "Screensaver", ST_CHOICE, "saver_idx",  0,0,0, OPT_POWER, 5, NULL, NULL, 2 },
     { "Display", "Screensaver", "Saver Style", ST_CHOICE, "saver_style", 0,0,0, OPT_SAVERSTYLE, 6, NULL, NULL, 0 },
     { "Display", "Screensaver", "Screen Off",  ST_CHOICE, "screenoff_idx", 0,0,0, OPT_POWER, 5, NULL, NULL, 3 },
@@ -953,6 +996,7 @@ static const setting_t TABLE[] = {
     { "Device", "Language and clock", "Time Zone",   ST_CHOICE, "tz_idx", 0,0,0, TZ_LABEL, TZ_COUNT, NULL, apply_timezone, 0 },
     { "Device", "Language and clock", "24-Hour Time", ST_TOGGLE, "time_24h",  0,1,1, NULL, 0, NULL, apply_time, 1 },
     { "Device", "Startup", "Default UI",  ST_CHOICE, "boot_default", 0,0,0, OPT_BOOTDEF, 2, NULL, apply_boot_default, 0 },
+    { "Device", "Startup", "Return to Stock UI", ST_ACTION, "return_stock", 0,0,0, NULL,0, LV_SYMBOL_RIGHT, apply_return_stock, 0 },
     { "Device", "Information", "Device Info", ST_ACTION, NULL, 0,0,0, NULL,0, LV_SYMBOL_RIGHT, system_about_open, 0 },
     { "Device", "Updates", "Allow diskOS Updates", ST_TOGGLE, "ota_allow", 0,1,1, NULL, 0, NULL, system_ota_allow_changed, 1 },
     { "Device", "Updates", "Automatic Update Checks", ST_TOGGLE, "ota_auto", 0,1,1, NULL, 0, NULL, system_ota_auto_changed, 0 },
@@ -973,6 +1017,10 @@ static int get_val(const setting_t *s){
         int v = mdb_sysconfig_bt_codec();
         return (v >= 0 && v < BT_CODEC_N) ? v : 0;
     }
+    if(s->cfg_key && !strcmp(s->cfg_key, "home_bg_mode"))
+        return custom_home_bg_enabled() && custom_home_bg_has_image() ? 1 : 0;
+    if(s->cfg_key && !strcmp(s->cfg_key, "home_bg_overlay"))
+        return custom_home_bg_overlay_pct();
     if(s->cfg_key && !strcmp(s->cfg_key, "ota_auto"))
         return !strcmp(cfg_get_str(s->cfg_key, "0"), "1");
     return s->cfg_key ? cfg_get_int(s->cfg_key, s->def) : 0;
@@ -1029,6 +1077,7 @@ void settings_restart_prompt(const char *note){ g_restart_note = note; apply_res
 static void fmt_slider(const setting_t *s, int v, char *buf, int n){
     if(s->cfg_key && !strcmp(s->cfg_key, "swipe_thresh"))    snprintf(buf,n, "%d px", v);
     else if(s->cfg_key && !strcmp(s->cfg_key, "brightness")) snprintf(buf,n, "%d%%", v*100/40);  /* 4..40 -> 10..100% */
+    else if(s->cfg_key && !strcmp(s->cfg_key, "home_bg_overlay")) snprintf(buf,n, "%d%%", v);
     else                                                    snprintf(buf,n, "%d", v);
 }
 /* A setting the running firmware cannot apply (only Gain today: its player command is mapped per verified
@@ -1038,9 +1087,11 @@ static int setting_unavailable(const setting_t *s){
     return s->cfg_key && ((!strcmp(s->cfg_key, "audio_gain") && fw_gain_tag() == NULL)
                        || (!strcmp(s->cfg_key, "artist_class") && !fw_artist_class_settable())
                        || (!strcmp(s->cfg_key, "folder_jump") && !fw_folder_jump_settable())
-                       || (!strcmp(s->cfg_key, "bt_codec") && ui_get_source_mode() != 2 && fw_os_ver() != 257)
-                       || (!strcmp(s->cfg_key, "ota_allow") && !ota_supported(&OTA_DEV))
-                       || (!strcmp(s->cfg_key, "ota_auto") && !ota_supported(&OTA_DEV))
+                       || (!strcmp(s->cfg_key, "bt_codec") && ui_get_source_mode() != 2 && fw_os_ver() != 257 && fw_os_ver() != 273)
+                       || (!strcmp(s->cfg_key, "boot_default") && getenv("DISKOS_APP_MODE") != NULL)
+                       || (!strcmp(s->cfg_key, "return_stock") && getenv("DISKOS_APP_MODE") == NULL)
+                       || (!strcmp(s->cfg_key, "ota_allow") && (getenv("DISKOS_APP_MODE") != NULL || !ota_supported(&OTA_DEV)))
+                       || (!strcmp(s->cfg_key, "ota_auto") && (getenv("DISKOS_APP_MODE") != NULL || !ota_supported(&OTA_DEV)))
                        || ((!strcmp(s->cfg_key, "idle_off_idx")
                             || !strcmp(s->cfg_key, "sleep_action")) && !power_supported())
                        || ((!strcmp(s->cfg_key, CTL_CFG_ROT) || !strcmp(s->cfg_key, "key_single")
@@ -1057,7 +1108,9 @@ static const char *val_text(const setting_t *s, char *buf, int n){
         case ST_TOGGLE:   return tr(v?"On":"Off");
         case ST_SLIDER:   fmt_slider(s, v, buf, n); break;
         case ST_CYCLER: case ST_CHOICE: return (v>=0&&v<s->nopts)?tr(s->opts[v]):"?";
-        case ST_READONLY: return tr(s->ro_val?s->ro_val:"");
+        case ST_READONLY:
+            if(s->cfg_key && !strcmp(s->cfg_key, "dsd_mode_ro")) return tr(dsd_mode_label());
+            return tr(s->ro_val?s->ro_val:"");
         case ST_ACTION:   return tr((s->apply==apply_rescan && scanner_active()) ? "Stop" : ((s->apply==apply_artwork_manager && artmgr_gen_active()) ? "Active..." : (s->ro_val?s->ro_val:"")));
     }
     return buf;

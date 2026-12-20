@@ -300,7 +300,7 @@ void ui_sd_quiesce_begin(void); int ui_sd_quiesce_drained(void); void ui_sd_quie
 
 #define POWER_SYSCONFIG "/usr/data/fiio/db/sysconfig.db"
 
-int power_supported(void){ return fw_os_ver() == 257; }
+int power_supported(void){ int v = fw_os_ver(); return v == 257 || v == 273; }
 int power_apply_charge(int on){ return power_supported() ? power_apply_charge_via(ipc_send_cmd, on) : -1; }
 int power_charging(long *current_now, int *report){
     int r = ipc_charge_snapshot(NULL);
@@ -457,7 +457,7 @@ static int battery_sync_poll(void *c){
 static int battery_supported(void){
     /* 0806 is mapped for these two versions; other battery notices need no backend. */
     int v = fw_os_ver();
-    return v == 240 || v == 257;
+    return v == 240 || v == 257 || v == 273;
 }
 static int battery_request(void){
     /* 0806 callback: P240 table 0x82d2e0 -> 0x413910 -> 0x4e8628 (seconds at 0x82e9ac);

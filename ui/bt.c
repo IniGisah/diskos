@@ -494,7 +494,7 @@ unsigned bt_codec_parse_avail(const char *info, int *known){
 }
 static int bt_fw_supports_06b3(void){
     int v = fw_os_ver();
-    return v == 209 || v == 228 || v == 240 || v == 257;
+    return v == 209 || v == 228 || v == 240 || v == 257 || v == 273;
 }
 static void bt_write_ldac_quality(int value){
     if(value < 2 || value > 4) return;

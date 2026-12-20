@@ -1,0 +1,121 @@
+#!/bin/sh
+# diskOS Zero-Flash App Edition launcher for FiiO Snowsky DISC V2.73+
+# Runs via V2.73 fiio_init.sh -> mq_player --app ./diskos-app-run self n n
+# Stages binaries in RAM (/tmp/diskos-app) so SD/USB-storage actions never
+# hold open executable mappings on /tmp/sdcard.
+
+set -u
+
+APP_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+SRC_BIN="$APP_DIR/bin"
+STAGE="/tmp/diskos-app"
+STAGE_BIN="$STAGE/bin"
+EXIT_FLAG="/tmp/.diskos_app_exit"
+LOG="/tmp/diskos_app.log"
+BIND_RM=0
+PID_UI=""
+PID_PLAYER=""
+
+log() {
+    echo "$(date 2>/dev/null || echo ts) diskos-app: $*" >> "$LOG" 2>/dev/null
+}
+
+cleanup() {
+    trap - TERM INT HUP EXIT
+    log "cleaning up"
+    if [ -n "$PID_UI" ]; then
+        kill -TERM "$PID_UI" 2>/dev/null
+    fi
+    if [ -n "$PID_PLAYER" ]; then
+        kill -TERM "$PID_PLAYER" 2>/dev/null
+    fi
+    i=0
+    while [ "$i" -lt 10 ]; do
+        u_alive=0
+        p_alive=0
+        [ -n "$PID_UI" ] && kill -0 "$PID_UI" 2>/dev/null && u_alive=1
+        [ -n "$PID_PLAYER" ] && kill -0 "$PID_PLAYER" 2>/dev/null && p_alive=1
+        [ "$u_alive" = 0 ] && [ "$p_alive" = 0 ] && break
+        usleep 100000 2>/dev/null || sleep 1
+        i=$((i + 1))
+    done
+    [ -n "$PID_UI" ] && kill -KILL "$PID_UI" 2>/dev/null
+    [ -n "$PID_PLAYER" ] && kill -KILL "$PID_PLAYER" 2>/dev/null
+    killall -9 mq_ui mq_player diskos-webd diskos-avrcpd bluealsa-custom 2>/dev/null
+    if [ "$BIND_RM" = 1 ]; then
+        umount /bin/rm 2>/dev/null || umount -l /bin/rm 2>/dev/null
+        BIND_RM=0
+    fi
+    rm -f "$EXIT_FLAG" 2>/dev/null
+    rm -rf "$STAGE" 2>/dev/null
+}
+
+trap cleanup TERM INT HUP EXIT
+
+if [ ! -x "$SRC_BIN/mq_ui" ]; then
+    log "ERROR: missing $SRC_BIN/mq_ui"
+    exit 1
+fi
+
+rm -rf "$STAGE" "$EXIT_FLAG" 2>/dev/null
+mkdir -p "$STAGE_BIN" || exit 1
+
+for f in mq_ui diskos-rmguard diskos-artdec bluealsa bluealsa-custom diskos-avrcpd diskos-webd; do
+    if [ -f "$SRC_BIN/$f" ]; then
+        cp -f "$SRC_BIN/$f" "$STAGE_BIN/$f" || exit 1
+        chmod 0755 "$STAGE_BIN/$f" || exit 1
+    fi
+done
+
+if [ -f "$SRC_BIN/diskos-web-assets.tar.gz" ]; then
+    cp -f "$SRC_BIN/diskos-web-assets.tar.gz" "$STAGE/diskos-web-assets.tar.gz" 2>/dev/null
+fi
+
+if [ -x "$STAGE_BIN/diskos-rmguard" ]; then
+    cp -f "$STAGE_BIN/diskos-rmguard" "$STAGE_BIN/rm" && chmod 0755 "$STAGE_BIN/rm"
+    if mount --bind "$STAGE_BIN/rm" /bin/rm 2>/dev/null; then
+        BIND_RM=1
+        log "rmguard bind-mounted over /bin/rm"
+    else
+        log "rmguard active via PATH only"
+    fi
+fi
+
+export PATH="$STAGE_BIN:$PATH"
+export LD_LIBRARY_PATH="/usr/lib:/usr/lib/pulseaudio/:/usr/data/lib:/usr/data/lib/ffmpeg"
+export DISKOS_APP_MODE=1
+export DISKOS_APP_EXIT_FILE="$EXIT_FLAG"
+
+log "starting mq_ui and mq_player from RAM stage"
+"$STAGE_BIN/mq_ui" >> "$LOG" 2>&1 &
+PID_UI=$!
+sleep 2
+/usr/bin/mq_player >> "$LOG" 2>&1 &
+PID_PLAYER=$!
+
+rc=0
+while true; do
+    if [ -f "$EXIT_FLAG" ]; then
+        log "exit flag detected -> returning to stock V2.73 UI"
+        rc=0
+        break
+    fi
+    if ! kill -0 "$PID_UI" 2>/dev/null; then
+        wait "$PID_UI" 2>/dev/null
+        status=$?
+        log "mq_ui exited (status=$status)"
+        rc=$status
+        break
+    fi
+    if ! kill -0 "$PID_PLAYER" 2>/dev/null; then
+        wait "$PID_PLAYER" 2>/dev/null
+        status=$?
+        log "mq_player exited (status=$status)"
+        rc=1
+        break
+    fi
+    usleep 250000 2>/dev/null || sleep 1
+done
+
+cleanup
+exit "$rc"

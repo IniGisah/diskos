@@ -11,7 +11,7 @@
 [![Release](https://img.shields.io/badge/release-v1.8.0-blue?style=flat-square)](CHANGELOG.md)
 [![Upstream](https://img.shields.io/badge/upstream-diskOS%201.2.3-green?style=flat-square)](https://github.com/b0hemia/diskos)
 [![Device](https://img.shields.io/badge/device-FiiO%20Snowsky%20Disc-E06C75?style=flat-square)](docs/HARDWARE.md)
-[![Firmware](https://img.shields.io/badge/stock%20firmware-V2.09%20%7C%20V2.28%20%7C%20V2.40%20%7C%20V2.57-4E9A06?style=flat-square)](docs/INSTALL.md#requirements)
+[![Firmware](https://img.shields.io/badge/stock%20firmware-V2.09%20%7C%20V2.28%20%7C%20V2.40%20%7C%20V2.57%20%7C%20V2.73-4E9A06?style=flat-square)](docs/INSTALL.md#requirements)
 [![Docs](https://img.shields.io/badge/docs-complete-informational?style=flat-square)](docs/README.md)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-8EAF93?style=flat-square)](LICENSE)
 
@@ -146,7 +146,7 @@ Read the **[Web UI & Remote Control Guide](docs/WEBUI.md)** for architecture det
 | Requirement | Details |
 |---|---|
 | **Target Device** | FiiO Snowsky Disc (Ingenic X2000 SoC) |
-| **Supported Stock Firmware** | V2.09, V2.28, V2.40, V2.57 *(AirPlay Rx & USB Audio Out require V2.40 or V2.57)* |
+| **Supported Stock Firmware** | V2.09, V2.28, V2.40, V2.57, V2.73 *(AirPlay Rx & USB Audio Out require V2.40+; third-party app handover, EQ name sync, DSD256/D2P & power-off charging require V2.73)* |
 | **Supported Host OS** | Linux x86-64 (Debian, Ubuntu, Arch, CachyOS, Fedora)<br>macOS (Apple Silicon prebuilt app; Intel builds from source)<br>Windows 10/11 x64 (standalone release ZIP) |
 | **Host Runtime** | Python 3.8+ on Linux / source checkouts (bundled inside macOS and Windows releases) |
 | **Hardware Connection** | Direct USB-C data cable (avoid unpowered hubs), ~20 uninterrupted minutes |

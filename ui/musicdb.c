@@ -4102,6 +4102,40 @@ static int sysconfig_flag(const char *sql){
 }
 /* P257@4eee10 selects/repairs, then 4eee64..4eee6c stores EQ_TYPE (key 17).
  * A new read-only connection avoids retaining an earlier selection snapshot. */
+int mdb_peq_get_name(int style_preset, char *buf, size_t cap){
+    if(!buf || cap == 0) return 0;
+    buf[0] = '\0';
+    sqlite3 *d = db();
+    if(!d) return 0;
+    sqlite3_stmt *st = NULL;
+    int found = 0;
+    if(sqlite3_prepare_v2(d, "SELECT STYLE_NAME FROM PEQ WHERE STYLE_PRESET=?;", -1, &st, NULL) == SQLITE_OK){
+        sqlite3_bind_int(st, 1, style_preset);
+        if(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) == SQLITE_TEXT){
+            const char *s = (const char *)sqlite3_column_text(st, 0);
+            if(s && s[0]){
+                snprintf(buf, cap, "%s", s);
+                found = 1;
+            }
+        }
+        sqlite3_finalize(st);
+    }
+    return found;
+}
+int mdb_sysconfig_dsd_mode(void){
+    sqlite3 *c = NULL; sqlite3_stmt *st = NULL; int v = -1;
+    if(sqlite3_open_v2(MDB_SYSCONFIG_PATH, &c, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK){
+        sqlite3_busy_timeout(c, 50);
+        if(sqlite3_prepare_v2(c, "SELECT DSD_MODE FROM SYSCONFIG WHERE ID=1;", -1, &st, NULL) == SQLITE_OK &&
+           sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) == SQLITE_INTEGER){
+            sqlite3_int64 n = sqlite3_column_int64(st, 0);
+            if(n >= 0 && n <= 3) v = (int)n;
+        }
+    }
+    if(st) sqlite3_finalize(st);
+    if(c) sqlite3_close(c);
+    return v;
+}
 int mdb_peq_selected(void){
     sqlite3 *c = NULL; int v = -1;
     if(sqlite3_open_v2(MDB_SYSCONFIG_PATH, &c, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK){

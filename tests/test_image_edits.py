@@ -78,6 +78,59 @@ class EditTests(unittest.TestCase):
         if pattern:
             self.assertRegex(str(caught.exception), pattern)
 
+    def test_v273_boot_hook_preserves_third_party_and_pins(self):
+        v273_raw = (
+            '#!/bin/sh\n'
+            'APP_REQUEST_DIR=/run/fiio-apps\n'
+            'APP_REQUEST=$APP_REQUEST_DIR/launch\n'
+            'PLAYER_BINARY=mq_player\n'
+            'if [ "$COREDUMP_FLAG" = "1" ]; then\n'
+            '    PLAYER_BINARY=/usr/data/mq_player\n'
+            'fi\n'
+            'start_fiio() {\n'
+            '    local startup_reason=${1:-boot}\n'
+            '    if [ "$COREDUMP_FLAG" = "1" ]; then\n'
+            '        FIIO_UI_STARTUP_REASON="$startup_reason" MALLOC_CHECK_=3 /usr/data/mq_ui 2>/usr/data/fiio/log/mq_ui_stderr.log &\n'
+            '        PID_UI=$!\n'
+            '        sleep 2\n'
+            '        MALLOC_CHECK_=3 "$PLAYER_BINARY" 2>/usr/data/fiio/log/mq_player_stderr.log &\n'
+            '        PID_PLAYER=$!\n'
+            '    else\n'
+            '        FIIO_UI_STARTUP_REASON="$startup_reason" mq_ui &\n'
+            '        PID_UI=$!\n'
+            '        sleep 2\n'
+            '        "$PLAYER_BINARY" &\n'
+            '        PID_PLAYER=$!\n'
+            '    fi\n'
+            '}\n'
+            'stop_fiio() {\n'
+            '    if [ "$1" = "handover" ]; then\n'
+            '        kill -TERM "$PID_PLAYER" "$PID_UI" 2>/dev/null\n'
+            '    fi\n'
+            '    kill -KILL "$PID_PLAYER" "$PID_UI" 2>/dev/null\n'
+            '}\n'
+            'run_third_party_app() {\n'
+            '    echo "$APP_REQUEST"\n'
+            '}\n'
+        ).encode('utf-8')
+        v273_sha = hashlib.sha256(v273_raw).hexdigest()
+        with mock.patch.object(ib, 'KNOWN_FIIO_INIT_SHA256', {v273_sha}), \
+                mock.patch.object(ib, 'V273_FIIO_INIT_SHA256', v273_sha):
+            for fs in self.backends():
+                with self.subTest(backend=type(fs).__name__):
+                    fs.replace_file(BOOT, v273_raw, 0o755)
+                    patched, _, _, _ = self.run_edit(fs, 'public', None)
+                    ib._validate_boot_hook(patched)
+                    self.assertIn(b'run_third_party_app', patched)
+                    self.assertIn(b'PID_UI=$!', patched)
+                    self.assertIn(b'PID_PLAYER=$!', patched)
+                    self.assertIn(b'killall -TERM mq_ui diskos-launch', patched)
+                    self.assertNotIn(b'\r', patched)
+            # Tampered V2.73 script must be rejected with E223
+            for fs in self.backends():
+                fs.replace_file(BOOT, v273_raw + b'\n# tamper\n', 0o755)
+                self.error(fs, 'E223')
+
     def test_variants_and_ota(self):
         for variant in ('public', 'dev'):
             for cfg in (None, CFG):
