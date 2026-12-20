@@ -754,6 +754,21 @@ static void route_uppercase(const char *in, char *out, int cap);
 #ifndef ROUTE_PROC_ROOT
 #define ROUTE_PROC_ROOT "/proc"
 #endif
+/* V2.73 launches third-party apps via `mq_player --app <exe> ...`, which shares comm "mq_player"
+ * but only waits on the app process and never touches audio or /tmp/sdcard. */
+static int proc_is_app_supervisor(const char *proc_root, const char *pid_str){
+    char path[320], buf[256];
+    if(snprintf(path, sizeof path, "%s/%s/cmdline", proc_root, pid_str) >= (int)sizeof path) return 0;
+    FILE *f = fopen(path, "rb");
+    if(!f) return 0;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if(n == 0) return 0;
+    buf[n] = 0;
+    size_t a0 = strlen(buf);
+    if(a0 + 1 >= n) return 0;
+    return strcmp(buf + a0 + 1, "--app") == 0;
+}
 /* /proc start time distinguishes a surviving player from a reused PID. The IPC
  * generation is recorded for diagnosis, but resets when the UI process restarts. */
 static int route_player_identity(long *pid, unsigned long long *start){
@@ -775,6 +790,7 @@ static int route_player_identity(long *pid, unsigned long long *start){
         char *lp = strchr(line, '('), *rp = strrchr(line, ')');
         if(!lp || !rp || rp <= lp || (size_t)(rp-lp-1) != strlen("mq_player") ||
            strncmp(lp+1, "mq_player", rp-lp-1) || rp[1] != ' ') continue;
+        if(proc_is_app_supervisor(ROUTE_PROC_ROOT, ent->d_name)) continue;
         char *save = NULL, *tok = strtok_r(rp+2, " \n", &save);
         if(!tok || tok[0] == 'Z' || tok[0] == 'X') continue;
         for(int field=3; field<22 && tok; field++) tok = strtok_r(NULL, " \n", &save);
@@ -1545,6 +1561,7 @@ static int storage_player_guarded(void){
         FILE *f = fopen(p, "r"); if(!f) continue;
         char *got = fgets(comm, sizeof comm, f); fclose(f);
         if(!got || strcmp(comm, "mq_player\n")) continue;
+        if(proc_is_app_supervisor("/proc", e->d_name)) continue;
         found++;
         snprintf(p, sizeof p, "/proc/%s/environ", e->d_name);
         f = fopen(p, "r"); if(!f){ ok = 0; break; }
@@ -1589,7 +1606,7 @@ static void route_clear_for_source_switch(void){
 }
 static int source_send(int mode){
     int v = fw_os_ver();
-    if(v != 209 && v != 228 && v != 240 && v != 257) return -1;
+    if(v != 209 && v != 228 && v != 240 && v != 257 && v != 273) return -1;
     route_loss_invalidate_seek();
     if(mode == 4){
         debug_serial_suspend_for_usb();

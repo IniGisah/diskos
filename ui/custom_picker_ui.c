@@ -111,6 +111,7 @@ static void pv_destroy(void);
 void custom_picker_leave(void){
     pv_destroy();
     drop_scan();
+    s_use = use_image;
     s_suspended = 0;
 }
 

@@ -278,30 +278,50 @@ static int stock_a2_normalize(const char *src, int len, char *out, int cap){
     static const char *keys[]={"id","pos_id","song_name","song_duration_time",
         "song_file_path","song_sample_rate","song_encoding_rate","song_bit_rate",
         "song_artist_name","song_album_name","song_style_name","song_track",
-        "song_channel","is_sacd","is_cue","is_dsd","is_m3u","m3u_file_path"};
+        "song_channel","is_sacd","is_cue","is_dsd","is_m3u","m3u_file_path","dir_pos"};
     /* 0 = integer, 1 = raw string, 2 = boolean. */
-    static const unsigned char types[]={0,0,1,0,1,0,0,0,1,1,1,0,0,2,2,2,2,1};
+    static const unsigned char types[]={0,0,1,0,1,0,0,0,1,1,1,0,0,2,2,2,2,1,0};
     const char *prefix="{\"song\":\"{";
-    int used=0, at=(int)strlen(prefix), starts[18], ends[18], count=0, depth=0;
+    int used=0, at=(int)strlen(prefix), starts[19], ends[19], count=0, depth=0;
     if(len<at || memcmp(src,prefix,at)) return 0;
-    for(int k=0;k<18;k++){
+    for(int k=0;k<19;k++){
         char head[64], boundary[64];
         snprintf(head,sizeof head,"%s\\\"%s\\\":%s",k ? "," : "",keys[k],types[k]==1 ? "\\\"" : "");
         int next=stock_a2_match(src,len,at,head);
         if(next<0) return 0;
         at=next;
-        /* V2.09 ends immediately after is_dsd; newer layouts carry m3u. */
-        int last=(k==17 || (k==15 &&
+        /* V2.09 ends immediately after is_dsd; V2.28-V2.57 end after m3u_file_path; V2.73 may append dir_pos. */
+        int last=(k==18 || (k==15 &&
             (stock_a2_match(src,len,at,"true}\"")>=0 ||
              stock_a2_match(src,len,at,"false}\"")>=0)));
-        int bn;
-        if(last) bn=snprintf(boundary,sizeof boundary,"%s}\"",types[k]==1 ? "\\\"" : "");
-        else bn=snprintf(boundary,sizeof boundary,"%s,\\\"%s\\\":",types[k]==1 ? "\\\"" : "",keys[k+1]);
-        int end=-1;
-        for(int i=at;i+bn<=len;i++){
-            if(stock_a2_match(src,len,i,boundary)>=0){
-                if(end>=0) return 0;   /* ambiguous raw data: refuse to invent an identity */
-                end=i;
+        int bn, end=-1;
+        if(k==17){
+            /* Optional 19th key dir_pos: prefer it if present uniquely, else end after m3u_file_path. */
+            bn=snprintf(boundary,sizeof boundary,"\\\",\\\"%s\\\":",keys[18]);
+            for(int i=at;i+bn<=len;i++){
+                if(stock_a2_match(src,len,i,boundary)>=0){
+                    if(end>=0) return 0;
+                    end=i;
+                }
+            }
+            if(end<0){
+                last=1;
+                bn=snprintf(boundary,sizeof boundary,"\\\"}\"");
+                for(int i=at;i+bn<=len;i++){
+                    if(stock_a2_match(src,len,i,boundary)>=0){
+                        if(end>=0) return 0;
+                        end=i;
+                    }
+                }
+            }
+        } else {
+            if(last) bn=snprintf(boundary,sizeof boundary,"%s}\"",types[k]==1 ? "\\\"" : "");
+            else bn=snprintf(boundary,sizeof boundary,"%s,\\\"%s\\\":",types[k]==1 ? "\\\"" : "",keys[k+1]);
+            for(int i=at;i+bn<=len;i++){
+                if(stock_a2_match(src,len,i,boundary)>=0){
+                    if(end>=0) return 0;   /* ambiguous raw data: refuse to invent an identity */
+                    end=i;
+                }
             }
         }
         if(end<0) return 0;
@@ -517,11 +537,33 @@ static int receiver_object(const char *s,int n,jsmntok_t *t,int cap){
     while(at<n && stock_a2_space(s[at])) at++;
     return at==n-1 && s[at]=='}' ? nt : 0;
 }
+/* V2.73+ serializes a202 with cJSON instead of raw snprintf. Validate strict
+ * outer + nested JSON directly so valid escaped characters are never double-escaped. */
+static int stock_a2_valid_cjson(const char *payload,int len,int require_dir_pos){
+    if(len<=0 || memchr(payload,0,len)) return 0;
+    char song[8192]; jsmntok_t tk[64], st[96];
+    int nt=receiver_object(payload,len,tk,64);
+    if(!nt) return 0;
+    int sv=find_val(payload,tk,nt,"state");
+    int wv=find_val(payload,tk,nt,"work_mode");
+    int sg=find_val(payload,tk,nt,"song");
+    if(sv<0 || tk[sv].type!=JSMN_PRIMITIVE ||
+       !stock_a2_scalar(payload+tk[sv].start,tk[sv].end-tk[sv].start,0)) return 0;
+    if(wv<0 || tk[wv].type!=JSMN_STRING) return 0;
+    if(sg<0 || tk[sg].type!=JSMN_STRING) return 0;
+    if(receiver_text(payload+tk[sg].start,tk[sg].end-tk[sg].start,song,sizeof song)<0) return 0;
+    if(!song[0]) return !require_dir_pos;
+    int n2=receiver_object(song,(int)strlen(song),st,96);
+    if(!n2) return 0;
+    if(require_dir_pos && find_val(song,st,n2,"dir_pos")<0) return 0;
+    return 1;
+}
 static int receiver_parse(const char *payload,int len){
     if(memchr(payload,0,len)) return 0;
     char repaired[8192], song[8192]; jsmntok_t tk[64], st[96];
     const char *head="{\"song\":\"{\\\"id\\\":";
-    if(len>=(int)strlen(head) && !memcmp(payload,head,strlen(head))){
+    if(len>=(int)strlen(head) && !memcmp(payload,head,strlen(head)) &&
+       !stock_a2_valid_cjson(payload,len,1)){
         int normalized=stock_a2_normalize(payload,len,repaired,sizeof repaired);
         /* Partial id-first JSON is not a complete stock snprintf layout. It
          * must still pass the strict object decoder below without repair. */
@@ -593,7 +635,8 @@ static int receiver_airplay_frame(const char *payload,int len){
     for(int i=0;i+7<=len;i++) if(!memcmp(payload+i,"AIRPLAY",7)) found=1;
     if(!found || memchr(payload,0,len)) return 0;
     const char *head="{\"song\":\"{\\\"id\\\":";
-    if(len>=(int)strlen(head) && !memcmp(payload,head,strlen(head))){
+    if(len>=(int)strlen(head) && !memcmp(payload,head,strlen(head)) &&
+       !stock_a2_valid_cjson(payload,len,1)){
         int normalized=stock_a2_normalize(payload,len,repaired,sizeof repaired);
         if(normalized){ len=normalized; payload=repaired; }
     }
@@ -626,10 +669,11 @@ static int parse_a2(const char*payload,int len){
      * malformed/ambiguous frame must never fall through to permissive JSON. */
     const char *stock_head="{\"song\":\"{\\\"id\\\":";
     int head_len=(int)strlen(stock_head);
-    if(len>=head_len && !memcmp(payload,stock_head,head_len)){
+    if(len>=head_len && !memcmp(payload,stock_head,head_len) &&
+       !stock_a2_valid_cjson(payload,len,1)){
         int normalized=stock_a2_normalize(payload,len,repaired,sizeof repaired);
-        if(!normalized) return 0;
-        payload=repaired; len=normalized;
+        if(normalized){ payload=repaired; len=normalized; }
+        else if(!stock_a2_valid_cjson(payload,len,0)) return 0;
     }
     jsmn_init(&p);
     nt=jsmn_parse(&p,payload,len,tk,64);

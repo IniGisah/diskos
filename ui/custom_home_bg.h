@@ -4,13 +4,15 @@
 #define CUSTOM_HOME_BG_H
 
 /* Shared with stock FiiO V2.73 System Background setting:
- *   Image: /usr/data/fiio/system_background.png (360x360 PNG)
- *   Conf : /usr/data/fiio/system_background.conf ("%d %d\n" = <enabled 0|1> <overlay_pct 0..100>)
+ *   PNG (Stock V2.73): /usr/data/fiio/system_background.png  (360x360 PNG)
+ *   BMP (diskOS LVGL): /usr/data/fiio/system_background.bmp  (360x360 24-bit BMP; LV_USE_LODEPNG=0)
+ *   Conf             : /usr/data/fiio/system_background.conf ("%d %d\n" = <enabled 0|1> <overlay_pct 0..100>)
  */
 
 #define HOME_BG_IMG_PATH  "/usr/data/fiio/system_background.png"
+#define HOME_BG_BMP_PATH  "/usr/data/fiio/system_background.bmp"
 #define HOME_BG_CONF_PATH "/usr/data/fiio/system_background.conf"
-#define HOME_BG_LV_SRC    "A:/usr/data/fiio/system_background.png"
+#define HOME_BG_LV_SRC    "A:/usr/data/fiio/system_background.bmp"
 
 int custom_home_bg_read(int *enabled, int *overlay_pct);
 int custom_home_bg_write(int enabled, int overlay_pct);
