@@ -2,7 +2,7 @@
 # diskOS Zero-Flash App Edition launcher for FiiO Snowsky DISC V2.73+
 # Runs via V2.73 fiio_init.sh -> mq_player --app ./diskos-app-run self n n
 # Stages binaries in RAM (/tmp/diskos-app) so SD/USB-storage actions never
-# hold open executable mappings on /tmp/sdcard.
+# hold open executable mappings or cwd on /tmp/sdcard.
 
 set -u
 
@@ -11,13 +11,18 @@ SRC_BIN="$APP_DIR/bin"
 STAGE="/tmp/diskos-app"
 STAGE_BIN="$STAGE/bin"
 EXIT_FLAG="/tmp/.diskos_app_exit"
+LAUNCH_STATUS="/tmp/.diskos_launch_status"
 LOG="/tmp/diskos_app.log"
-BIND_RM=0
 PID_UI=""
 PID_PLAYER=""
 
 log() {
     echo "$(date 2>/dev/null || echo ts) diskos-app: $*" >> "$LOG" 2>/dev/null
+}
+
+err() {
+    log "$*"
+    echo "diskos-app: $*" >&2
 }
 
 cleanup() {
@@ -41,29 +46,27 @@ cleanup() {
     done
     [ -n "$PID_UI" ] && kill -KILL "$PID_UI" 2>/dev/null
     [ -n "$PID_PLAYER" ] && kill -KILL "$PID_PLAYER" 2>/dev/null
-    killall -9 mq_ui mq_player diskos-webd diskos-avrcpd bluealsa-custom 2>/dev/null
-    if [ "$BIND_RM" = 1 ]; then
-        umount /bin/rm 2>/dev/null || umount -l /bin/rm 2>/dev/null
-        BIND_RM=0
-    fi
-    rm -f "$EXIT_FLAG" 2>/dev/null
-    rm -rf "$STAGE" 2>/dev/null
+    # Never killall mq_player or mq_ui: V2.73 runs us under a parent `mq_player --app`
+    # supervisor with PR_SET_PDEATHSIG=SIGKILL.
+    killall -9 diskos-webd diskos-avrcpd bluealsa-custom 2>/dev/null
+    /bin/busybox rm -f "$EXIT_FLAG" "$LAUNCH_STATUS" 2>/dev/null
+    /bin/busybox rm -rf "$STAGE" 2>/dev/null
 }
 
 trap cleanup TERM INT HUP EXIT
 
-if [ ! -x "$SRC_BIN/mq_ui" ]; then
-    log "ERROR: missing $SRC_BIN/mq_ui"
+if [ ! -f "$SRC_BIN/mq_ui" ]; then
+    err "ERROR: missing $SRC_BIN/mq_ui"
     exit 1
 fi
 
-rm -rf "$STAGE" "$EXIT_FLAG" 2>/dev/null
-mkdir -p "$STAGE_BIN" || exit 1
+/bin/busybox rm -rf "$STAGE" "$EXIT_FLAG" "$LAUNCH_STATUS" 2>/dev/null
+mkdir -p "$STAGE_BIN" || { err "ERROR: cannot create $STAGE_BIN"; exit 1; }
 
 for f in mq_ui diskos-rmguard diskos-artdec bluealsa bluealsa-custom diskos-avrcpd diskos-webd; do
     if [ -f "$SRC_BIN/$f" ]; then
-        cp -f "$SRC_BIN/$f" "$STAGE_BIN/$f" || exit 1
-        chmod 0755 "$STAGE_BIN/$f" || exit 1
+        cp -f "$SRC_BIN/$f" "$STAGE_BIN/$f" || { err "ERROR: copy failed for $f"; exit 1; }
+        chmod 0755 "$STAGE_BIN/$f" || { err "ERROR: chmod failed for $f"; exit 1; }
     fi
 done
 
@@ -71,14 +74,16 @@ if [ -f "$SRC_BIN/diskos-web-assets.tar.gz" ]; then
     cp -f "$SRC_BIN/diskos-web-assets.tar.gz" "$STAGE/diskos-web-assets.tar.gz" 2>/dev/null
 fi
 
+# Release /tmp/sdcard immediately so SD/USB-storage operations are never blocked by our cwd.
+cd /tmp || { err "ERROR: cannot cd /tmp"; exit 1; }
+
+# Route the player through mq_ui's argv[0]==mq_player launch wrapper so player_launch_prepare()
+# verifies rmguard, confirms WORK_MODE=0, publishes /tmp/.diskos_launch_status, and execs /usr/bin/mq_player.
+ln -sf "$STAGE_BIN/mq_ui" "$STAGE_BIN/mq_player" || { err "ERROR: cannot link mq_player wrapper"; exit 1; }
+
 if [ -x "$STAGE_BIN/diskos-rmguard" ]; then
     cp -f "$STAGE_BIN/diskos-rmguard" "$STAGE_BIN/rm" && chmod 0755 "$STAGE_BIN/rm"
-    if mount --bind "$STAGE_BIN/rm" /bin/rm 2>/dev/null; then
-        BIND_RM=1
-        log "rmguard bind-mounted over /bin/rm"
-    else
-        log "rmguard active via PATH only"
-    fi
+    log "rmguard active via PATH"
 fi
 
 export PATH="$STAGE_BIN:$PATH"
@@ -86,11 +91,11 @@ export LD_LIBRARY_PATH="/usr/lib:/usr/lib/pulseaudio/:/usr/data/lib:/usr/data/li
 export DISKOS_APP_MODE=1
 export DISKOS_APP_EXIT_FILE="$EXIT_FLAG"
 
-log "starting mq_ui and mq_player from RAM stage"
+log "starting mq_ui and mq_player wrapper from RAM stage"
 "$STAGE_BIN/mq_ui" >> "$LOG" 2>&1 &
 PID_UI=$!
 sleep 2
-/usr/bin/mq_player >> "$LOG" 2>&1 &
+"$STAGE_BIN/mq_player" >> "$LOG" 2>&1 &
 PID_PLAYER=$!
 
 rc=0

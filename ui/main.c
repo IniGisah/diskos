@@ -5305,7 +5305,7 @@ int main(int argc, char **argv){
      * FAILURE POLICY matches S96/S97/the boot hook: only a positive "diskos" record runs diskOS; missing,
      * unreadable, non-regular or malformed means stock. The read is non-blocking and tmpfs-only, and the
      * 45s boot watchdog above is already armed if anything here stalls. */
-    {
+    if(!getenv("DISKOS_APP_MODE")){
         /* Diagnostic, gated behind /usr/data/volup_dbg so a release image logs nothing by default. */
         FILE *bl = (access("/usr/data/volup_dbg", F_OK) == 0) ? fopen("/usr/data/volup_boot.log", "a") : NULL;
         if(bl){

@@ -1165,6 +1165,7 @@ static void bt_enable(void){
         "  bluetoothctl pairable on >/dev/null 2>&1; "
         "  pidof diskos-avrcpd >/dev/null 2>&1 || ("
         "    if [ -x /opt/diskos/bin/diskos-avrcpd ]; then /opt/diskos/bin/diskos-avrcpd >/dev/null 2>&1 & "
+        "    elif [ -x /tmp/diskos-app/bin/diskos-avrcpd ]; then /tmp/diskos-app/bin/diskos-avrcpd >/dev/null 2>&1 & "
         "    elif [ -x /usr/data/diskos-avrcpd ]; then /usr/data/diskos-avrcpd >/dev/null 2>&1 & fi"
         "  ); "
         "  [ \"$(cat /tmp/.diskos_bt_op 2>/dev/null)\" = \"%u\" ] && rm -f /tmp/bt_enabling /tmp/.diskos_bt_hci_up "

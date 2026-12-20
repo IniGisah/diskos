@@ -98,6 +98,7 @@ static void spawn_avrcpd(void) {
 
     const char *bin = NULL;
     if (access("/opt/diskos/bin/diskos-avrcpd", X_OK) == 0) bin = "/opt/diskos/bin/diskos-avrcpd";
+    else if (access("/tmp/diskos-app/bin/diskos-avrcpd", X_OK) == 0) bin = "/tmp/diskos-app/bin/diskos-avrcpd";
     else if (access("/usr/data/diskos-avrcpd", X_OK) == 0) bin = "/usr/data/diskos-avrcpd";
     if (!bin) return;
 

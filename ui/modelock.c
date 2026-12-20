@@ -648,7 +648,7 @@ static void bt_rx_stack_heal(uint64_t now_ms){
         diskos_trace("bt_rx_stack_heal: restarting bluealsa sink without interrupting bluetoothd");
         rx_bg_system(
             "killall -9 bluealsa bluealsa-custom 2>/dev/null; "
-            "BA=/opt/diskos/bin/bluealsa; [ -x /usr/data/bluealsa ] && BA=/usr/data/bluealsa; "
+            "BA=bluealsa; [ -x /opt/diskos/bin/bluealsa ] && BA=/opt/diskos/bin/bluealsa; [ -x /tmp/diskos-app/bin/bluealsa ] && BA=/tmp/diskos/bin/bluealsa; [ -x /usr/data/bluealsa ] && BA=/usr/data/bluealsa; "
             "$BA -S --device=hci0 --profile=a2dp-sink -p hfp-ag --ldac-abr --ldac-quality=standard >/dev/null 2>&1 & "
             "sleep 0.5; "
             BT_RX_ENABLE_DISCOVERY_SH);
@@ -1998,7 +1998,7 @@ static void *rx_codec_worker(void *ptr){
             "hciconfig hci0 2>/dev/null | grep -q RUNNING || exit 1; "
             "killall -9 bluealsa bluealsa-custom 2>/dev/null; "
             "sleep 0.25; "
-            "BA=/opt/diskos/bin/bluealsa; [ -x /usr/data/bluealsa ] && BA=/usr/data/bluealsa; "
+            "BA=bluealsa; [ -x /opt/diskos/bin/bluealsa ] && BA=/opt/diskos/bin/bluealsa; [ -x /tmp/diskos-app/bin/bluealsa ] && BA=/tmp/diskos/bin/bluealsa; [ -x /usr/data/bluealsa ] && BA=/usr/data/bluealsa; "
             "\"$BA\" -S --device=hci0 --profile=a2dp-sink -p hfp-ag --ldac-abr --ldac-quality=standard >/dev/null 2>&1 & "
             "i=0; while [ \"$i\" -lt 25 ]; do "
             "  bluealsa-cli list-pcms >/dev/null 2>&1 && break; "
