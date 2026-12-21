@@ -148,6 +148,8 @@ int  ui_source_switch_failed(void);
 int ui_local_playback_allowed(void);
 int ui_sd_is_held(void);
 int  ui_detect_source_mode(void);          /* M17: the ACTUAL mode from the USB gadget state (0/1/3; BT reads as 0) */
+int  ui_usb_storage_blocked_by_app_mode(void);
+void settings_return_to_stock(void);
 void npmenu_set(const track_state_t *st, int playing, const void *thumb_src);
 void npmenu_close_transients(void);   /* dismiss lv_layer_top popups on navigation */
 int ui_set_favorite(int on);    /* love/unlove the current song (0104); 0 = refused (casting), nothing sent and the caller must not flip or toast */
@@ -330,6 +332,9 @@ int  ui_play_book(const char *path, long resume_ms);  /* 1 = sent */   /* play a
 void ui_cancel_book_resume(void);                      /* end the book session (call on any explicit track change) */
 void ui_book_user_seeked(long target_ms);              /* manual seek in a book: drop pending resume, persist target_ms to the bookmark now, keep session */
 int  ui_set_volume(int vol);   /* set absolute volume 0..VOL_MAX; returns 0=queued, -1=failed */
+int  ui_maxvol_setting(void);  /* diskOS's Max Volume setting 10..VOL_MAX, or -1 if unset */
+int  ui_volume_cap(void);      /* Max Volume on current local output: VOL_MAX on BT, -1 = unknown */
+int  ui_volume_clamp(int vol); /* requested local level clamped to ui_volume_cap */
 void ui_set_workmode(int mode);
 int ui_apply_eq(int preset);
 int ui_eq_select(int preset);    /* central EQ apply+persist (eq_preset + eq_last); 0 ok, -1 send failed */

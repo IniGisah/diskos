@@ -9,6 +9,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -23,6 +24,22 @@ extern void diskos_trace(const char *fmt, ...);
 static mqd_t g_rx=(mqd_t)-1, g_tx=(mqd_t)-1;
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static track_state_t g_state;
+static int g_player_max_vol = -1;   /* [g_mu] last a710 max-vol cap this generation */
+static int g_a2_library;            /* set once before ipc_start(): V2.73 JSON library a202 */
+static int g_dlna_guard;            /* set once before ipc_start(): V2.73 0100 obeys DLNA mode */
+static _Atomic unsigned g_nonlocal_seq; /* RX: a607 reported a mode other than 8 (LOCALPLAYER) */
+static int g_out_mux = -1;          /* [g_tx_mu] 1 = BT mux, 0 = non-BT mux, -1 = unknown */
+static unsigned g_out_mux_gen;      /* [g_tx_mu] generation of g_out_mux */
+static struct {
+    unsigned gen, seq;
+    dev_t dev;
+    ino_t ino;
+    int valid;
+} g_local_asserted;                 /* [g_tx_mu] */
+static struct { unsigned gen; int active, restore, bt_mux, departed; } g_bt_autonext; /* [g_tx_mu] */
+
+void ipc_set_a2_library(int on){ g_a2_library = on ? 1 : 0; }
+void ipc_set_dlna_local_guard(int on){ g_dlna_guard = on ? 1 : 0; }
 
 /* ---- player-restart recovery ---------------------------
  * The stock player can unlink+recreate /ui and /player on restart, orphaning any
@@ -153,7 +170,9 @@ static int unescape(const char*s,int n,char*dst,int dstsz){
                 if(cp<0x80) dst[o++]=cp;
                 else if(cp<0x800){ dst[o++]=0xC0|(cp>>6); dst[o++]=0x80|(cp&0x3F); }
                 else { dst[o++]=0xE0|(cp>>12); dst[o++]=0x80|((cp>>6)&0x3F); dst[o++]=0x80|(cp&0x3F); }
-            } else dst[o++]=c; /* \" \\ \/ and others -> literal */
+            } else if(g_a2_library && c=='b') dst[o++]='\b';
+            else if(g_a2_library && c=='f') dst[o++]='\f';
+            else dst[o++]=c; /* \" \\ \/ and others -> literal */
         } else dst[o++]=s[i];
     }
     dst[o]=0;
@@ -562,7 +581,7 @@ static int receiver_parse(const char *payload,int len){
     if(memchr(payload,0,len)) return 0;
     char repaired[8192], song[8192]; jsmntok_t tk[64], st[96];
     const char *head="{\"song\":\"{\\\"id\\\":";
-    if(len>=(int)strlen(head) && !memcmp(payload,head,strlen(head)) &&
+    if(!g_a2_library && len>=(int)strlen(head) && !memcmp(payload,head,strlen(head)) &&
        !stock_a2_valid_cjson(payload,len,1)){
         int normalized=stock_a2_normalize(payload,len,repaired,sizeof repaired);
         /* Partial id-first JSON is not a complete stock snprintf layout. It
@@ -635,7 +654,7 @@ static int receiver_airplay_frame(const char *payload,int len){
     for(int i=0;i+7<=len;i++) if(!memcmp(payload+i,"AIRPLAY",7)) found=1;
     if(!found || memchr(payload,0,len)) return 0;
     const char *head="{\"song\":\"{\\\"id\\\":";
-    if(len>=(int)strlen(head) && !memcmp(payload,head,strlen(head)) &&
+    if(!g_a2_library && len>=(int)strlen(head) && !memcmp(payload,head,strlen(head)) &&
        !stock_a2_valid_cjson(payload,len,1)){
         int normalized=stock_a2_normalize(payload,len,repaired,sizeof repaired);
         if(normalized){ len=normalized; payload=repaired; }
@@ -665,23 +684,43 @@ static int parse_a2(const char*payload,int len){
     jsmn_parser p; jsmntok_t tk[64];
     static char repaired[8192], song[8192];
     jsmntok_t st[96]; int nt, n2=0, v;
-    /* An id-first song object identifies the stock layout. A recognized but
-     * malformed/ambiguous frame must never fall through to permissive JSON. */
-    const char *stock_head="{\"song\":\"{\\\"id\\\":";
-    int head_len=(int)strlen(stock_head);
-    if(len>=head_len && !memcmp(payload,stock_head,head_len) &&
-       !stock_a2_valid_cjson(payload,len,1)){
-        int normalized=stock_a2_normalize(payload,len,repaired,sizeof repaired);
-        if(normalized){ payload=repaired; len=normalized; }
-        else if(!stock_a2_valid_cjson(payload,len,0)) return 0;
-    }
-    jsmn_init(&p);
-    nt=jsmn_parse(&p,payload,len,tk,64);
-    v=nt>0 ? find_val(payload,tk,nt,"song") : -1;
-    if(v>=0 && tk[v].type==JSMN_STRING && (tk[v].end-tk[v].start)>2){
-        int decoded=unescape(payload+tk[v].start,tk[v].end-tk[v].start,song,sizeof song);
-        jsmn_parser p2; jsmn_init(&p2);
-        n2=decoded>=0 ? jsmn_parse(&p2,song,decoded,st,96) : -1;
+    if(g_a2_library){
+        /* V2.73 prints both layers with a JSON library (mq_player 0x50a65c), but the key order differs by
+         * reply: a status reply puts state last, folder tracks may add dir_pos, and some replies carry only
+         * part of the song object. Validate both objects by key (exact punctuation, scalar types, no
+         * duplicate keys) instead of matching one fixed layout. */
+        nt=receiver_object(payload,len,tk,64);
+        if(!nt) return 0;
+        v=find_val(payload,tk,nt,"song");
+        if(v>=0){
+            if(tk[v].type!=JSMN_STRING) return 0;
+            int decoded=receiver_text(payload+tk[v].start,tk[v].end-tk[v].start,song,sizeof song);
+            if(decoded<0) return 0;
+            if(decoded){
+                n2=receiver_object(song,decoded,st,96);
+                if(!n2) return 0;
+                int path=find_val(song,st,n2,"song_file_path");
+                if(path>=0 && st[path].type!=JSMN_STRING) return 0;
+            }
+        }
+    } else {
+        /* An id-first song object identifies the stock layout. A recognized but
+         * malformed/ambiguous frame must never fall through to permissive JSON. */
+        const char *stock_head="{\"song\":\"{\\\"id\\\":";
+        int head_len=(int)strlen(stock_head);
+        if(len>=head_len && !memcmp(payload,stock_head,head_len)){
+            int normalized=stock_a2_normalize(payload,len,repaired,sizeof repaired);
+            if(!normalized) return 0;
+            payload=repaired; len=normalized;
+        }
+        jsmn_init(&p);
+        nt=jsmn_parse(&p,payload,len,tk,64);
+        v=nt>0 ? find_val(payload,tk,nt,"song") : -1;
+        if(v>=0 && tk[v].type==JSMN_STRING && (tk[v].end-tk[v].start)>2){
+            int decoded=unescape(payload+tk[v].start,tk[v].end-tk[v].start,song,sizeof song);
+            jsmn_parser p2; jsmn_init(&p2);
+            n2=decoded>=0 ? jsmn_parse(&p2,song,decoded,st,96) : -1;
+        }
     }
     if(nt<1 || n2<0) return 0;
     if(n2>0 && (st[0].type!=JSMN_OBJECT || st[0].start!=0 || st[0].end!=(int)strlen(song))) return 0;
@@ -709,6 +748,7 @@ static int parse_a2(const char*payload,int len){
     int accepted=!duplicate && tk[0].type==JSMN_OBJECT && tk[0].start==0 && tk[0].end==len &&
         state_val>=0 && tk[state_val].type==JSMN_PRIMITIVE &&
         stock_a2_scalar(payload+tk[state_val].start,tk[state_val].end-tk[state_val].start,0);
+    if(g_a2_library && state_val>=0 && !accepted) return 0;
     pthread_mutex_lock(&g_mu);
     char oldpath[sizeof g_state.path]; snprintf(oldpath, sizeof oldpath, "%s", g_state.path);   /* detect a track-identity change */
     v=find_val(payload,tk,nt,"state");        if(v>=0) g_state.state=(int)tok_long(payload,&tk[v]);
@@ -741,7 +781,7 @@ static int parse_a2(const char*payload,int len){
             if(sv>=0){
                 int decoded=unescape(song+st[sv].start, st[sv].end-st[sv].start, t_path, sizeof t_path);
                 if(decoded<0 || decoded>=(int)sizeof g_state.path){ path_long=1; accepted=0; }   /* never confirms a session; still published as unavailable below */
-                else if(t_path[0]) have_path=1;
+                else if(t_path[0] && !(g_a2_library && !strcmp(t_path,"(null)"))) have_path=1;   /* V2.73 prints a missing path as (null) */
             }
             sv=find_val(song,st,n2,"song_duration_time"); if(sv>=0) t_dur=tok_long(song,&st[sv]);
             sv=find_val(song,st,n2,"song_sample_rate");   if(sv>=0) t_sr=(int)tok_long(song,&st[sv]);
@@ -755,6 +795,7 @@ static int parse_a2(const char*payload,int len){
                     /* Previous timing does not belong to this identity. An omitted
                      * duration stays unknown until this track reports its length. */
                     g_state.position_ms=0; g_state.pos_seq=0; g_state.duration_ms=0;
+                    if(g_a2_library){ g_state.sample_rate=0; g_state.is_dsd=0; }
                 }
                 g_state.player_confirmed=1; g_state.provisional=0; g_state.path_unavailable=0;
                 g_state.song_id_raw=song_id; g_state.pos_id_raw=pos_id;
@@ -1059,7 +1100,7 @@ static void parse_frame(const char*buf,int n){
         /* mq_player BUG WORKAROUND: The player sometimes emits unescaped quotes inside the stringified
          * "song" value (e.g., if an album name contains quotes), which makes it invalid JSON and breaks
          * JSMN. We scan the string value boundary and replace any unescaped `"` with `'`. */
-        if(n > 8){
+        if(!g_a2_library && n > 8){
             char *mut = (char*)(buf + 8);
             char *p_start = strstr(mut, "{\"song\":\"{");
             char *p_end = strstr(mut, "}\",\"love\":");
@@ -1119,6 +1160,9 @@ static void parse_frame(const char*buf,int n){
         if(!all_hex(h,2)) return;    /* malformed -> keep last volume, don't reset to 0 */
         int v=(int)strtol(h,0,16);
         pthread_mutex_lock(&g_mu); g_state.volume=v; g_state.volume_seq++; pthread_mutex_unlock(&g_mu);
+    } else if(buf[0]=='a'&&buf[1]=='7'&&buf[2]=='1'&&buf[3]=='0'){
+        int cap=ipc_a710_cap(buf,n);
+        if(cap>=0){ pthread_mutex_lock(&g_mu); g_player_max_vol=cap; pthread_mutex_unlock(&g_mu); }
     } else if(buf[0]=='a'&&buf[1]=='6'&&buf[2]=='0'&&buf[3]=='7' && n==12 && !memcmp(buf+4,"000C",4)){
         /* "a607000C<MODE>" - the player's external/input mode, announced to /ui after a 0657 mode CHANGE.
          * (A 0607 query's reply does not arrive here (separate transport, unverified on the Disc), so we do NOT rely on soliciting it - see
@@ -1127,6 +1171,7 @@ static void parse_frame(const char*buf,int n){
         char h[5]={buf[8],buf[9],buf[10],buf[11],0};
         if(!all_hex(h,4)) return;
         int mode=(int)strtol(h,0,16);
+        if(mode!=8) atomic_fetch_add_explicit(&g_nonlocal_seq, 1, memory_order_relaxed);   /* re-assert before a 0100 */
         pthread_mutex_lock(&g_recov_mu);
         if(!g_rx_reopen){
             if(mode==10 && adopt_ready_locked()){ adopt_begin_locked(); adopt_locked(); }
@@ -1203,7 +1248,7 @@ static int rx_do_reopen(void){
     ui_notify(UI_WAKE_IPC);
     pthread_mutex_lock(&g_mu);
     int had_path=g_state.path[0]!=0;
-    clear_track(); g_state.playback_token++; g_state.player_generation=generation; g_state.seq++;
+    clear_track(); g_player_max_vol=-1; g_state.playback_token++; g_state.player_generation=generation; g_state.seq++;
     if(had_path) g_state.path_seq=g_state.seq;
     pthread_mutex_unlock(&g_mu);
     conv_new_generation(generation);   /* a conversion in flight died with the old player */
@@ -1366,6 +1411,24 @@ int ipc_player_mode(void){
 }
 /* Player generation: bumps on each /ui reattach (player restart). The v2.40 work-mode one-shot uses this
  * to re-arm after a restart (send the init once per generation). */
+int ipc_a710_cap(const char *buf, int n){
+    if(n!=12 || memcmp(buf,"a710000C",8)) return -1;
+    char h[5]={buf[8],buf[9],buf[10],buf[11],0};
+    if(!all_hex(h,4)) return -1;
+    int v=(int)strtol(h,0,16);
+    if(v>0xFF) return -1;          /* the player sends one byte */
+    return v>VOL_MAX ? VOL_MAX : v;
+}
+int ipc_player_max_vol(void){
+    pthread_mutex_lock(&g_mu); int v=g_player_max_vol; pthread_mutex_unlock(&g_mu);
+    return v;
+}
+int ipc_output_bt(void){
+    pthread_mutex_lock(&g_recov_mu); pthread_mutex_lock(&g_tx_mu);
+    int r = !g_rx_reopen && g_out_mux_gen == g_generation ? g_out_mux : -1;
+    pthread_mutex_unlock(&g_tx_mu); pthread_mutex_unlock(&g_recov_mu);
+    return r;
+}
 void ipc_screen_snapshot(int *on, unsigned *scr_seq, unsigned *poweroff_seq, unsigned *generation){
     pthread_mutex_lock(&g_recov_mu);
     if(on) *on=g_scr_on;
@@ -1545,6 +1608,7 @@ static void ipc_note_send_error(int policy){
 /* Probes stay silent (background state-sync / health probes and the still-image conversion requests must not raise
  * "Player didn't respond" during the startup connect race); automatic failures notify once per boot. User failures
  * always report. Caller holds g_tx_mu. */
+static int ipc_send_locked(const char *frame, int policy, unsigned generation);
 static int ipc_send_wire_locked(const char*frame, int policy, unsigned generation){
     if(g_tx_generation != generation){ g_tx_stale = 1; g_tx_generation = generation; }
     if(g_tx_stale && g_tx!=(mqd_t)-1){ mq_close(g_tx); g_tx=(mqd_t)-1; }  /* health saw /player recreated */
@@ -1556,6 +1620,31 @@ static int ipc_send_wire_locked(const char*frame, int policy, unsigned generatio
     }
     if(g_tx==(mqd_t)-1){ ipc_note_send_error(policy); return -1; }
     size_t len = strlen(frame);
+    /* V2.73 DLNA guard: the Local assertion must have reached THIS queue (dev/ino) before the 0100. Both frames (plus the
+     * BT autonext restore slot) need room first, so a refused play never leaves a lone 0657 that closes the current track. */
+    if(g_dlna_guard && !strncmp(frame, "0100", 4) &&
+       (!g_local_asserted.valid || g_local_asserted.gen != generation ||
+        g_local_asserted.dev != g_tx_dev || g_local_asserted.ino != g_tx_ino ||
+        g_local_asserted.seq != atomic_load_explicit(&g_nonlocal_seq, memory_order_relaxed))){
+        int needed = 2 + (g_bt_autonext.active != 0);
+        struct mq_attr attr;
+        int room = 0;
+        for(int a = 0; a < 5; a++){
+            if(mq_getattr(g_tx, &attr) != 0) break;
+            if(attr.mq_maxmsg - attr.mq_curmsgs >= needed){
+                room = 1;
+                break;
+            }
+            if(a < 4) usleep(3000);
+        }
+        if(!room){
+            mq_close(g_tx);
+            g_tx = (mqd_t)-1;
+            ipc_note_send_error(policy);
+            return -1;
+        }
+        if(ipc_send_locked("0657000C0008", policy, generation) != 0) return -1;
+    }
     /* g_tx is O_NONBLOCK so a full /player queue returns EAGAIN immediately. A user
      * action (play/seek/volume) shouldn't be silently dropped, so retry briefly
      * (~15ms max) to let the player drain; only EAGAIN is retried, other errors fail. */
@@ -1581,7 +1670,6 @@ static int ipc_send_wire_locked(const char*frame, int policy, unsigned generatio
 #ifndef BT_AUTONEXT_PATH
 #define BT_AUTONEXT_PATH "/usr/data/diskos_bt_autonext_exp"
 #endif
-static struct { unsigned gen; int active, restore, bt_mux, departed; } g_bt_autonext; /* g_tx_mu */
 static int bt_autonext_mode(void){
     int fd = open(BT_AUTONEXT_PATH, O_RDONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);
     if(fd < 0) return 0;
@@ -1618,9 +1706,17 @@ static int ipc_send_locked(const char *frame, int policy, unsigned generation){
     int transport = transport_frame(frame);
     if(g_battery_stop_owned && transport && !g_battery_pause_pass) return -1;
     bt_autonext_generation(generation);
+    /* Read before the send: a non-local a607 already queued on /ui then only costs one more 0657. */
+    unsigned nonlocal = atomic_load_explicit(&g_nonlocal_seq, memory_order_relaxed);
     /* Restore before output mux, work/source mode or USB gadget changes, even
      * between polls. A failed restoration refuses the departure frame. */
-    int departure = !strncmp(frame, "0666", 4) || !strncmp(frame, "0657", 4) || !strncmp(frame, "0642", 4);
+    int is_06d5 = !strncmp(frame, "06d5", 4) && strlen(frame) == 12 &&
+                  !memcmp(frame + 4, "000C", 4) && all_hex(frame + 8, 4);
+    int d5_mode = is_06d5 ? (int)strtol(frame + 8, NULL, 16) : -1;
+    int bt_work_mode = (d5_mode == 6);
+    int d5_local_work = (d5_mode == 0 || d5_mode == 2 || d5_mode == 6);
+    int departure = is_06d5 || !strncmp(frame, "0666", 4) ||
+                    !strncmp(frame, "0657", 4) || !strncmp(frame, "0642", 4);
     if(departure && bt_autonext_restore(policy, generation) != 0) return -1;
     if(g_bt_autonext.active &&
        (!strcmp(frame, "0647000C0000") || !strcmp(frame, "0647000C0001"))){
@@ -1628,13 +1724,34 @@ static int ipc_send_locked(const char *frame, int policy, unsigned generation){
         frame = "0647000C0001";
     }
     int rc = ipc_send_wire_locked(frame, policy, generation);
+    if(rc == 0 && g_dlna_guard && (is_06d5 || !strncmp(frame, "0657", 4))){
+        g_local_asserted.valid = (g_tx_dev || g_tx_ino) &&
+                                 (d5_local_work || !strcmp(frame, "0657000C0008"));
+        g_local_asserted.gen = generation;
+        g_local_asserted.seq = nonlocal;
+        g_local_asserted.dev = g_tx_dev;
+        g_local_asserted.ino = g_tx_ino;
+    }
+    if(rc == 0 && (is_06d5 || !strncmp(frame, "0666", 4))){
+        if(is_06d5 && d5_mode >= 0 && d5_mode <= 6){
+            g_out_mux = (d5_mode == 6) ? 1 : 0;
+            g_out_mux_gen = generation;
+        } else if(!is_06d5 && strlen(frame) == 12 && !memcmp(frame, "0666000C", 8) && all_hex(frame + 8, 4)){
+            g_out_mux = !strcmp(frame, "0666000C0002") ? 1 : 0;
+            g_out_mux_gen = generation;
+        } else {
+            g_out_mux = -1;
+            g_out_mux_gen = generation;
+        }
+    }
     if(rc == 0 && (transport || departure)){ g_transport_wire_ms = receiver_now_ms(); g_transport_wire_have = 1; }
     if(rc == 0 && departure){
         /* The UI retains its old BT MAC across partial route failures. Once a
          * departure lands, require BT mux + Local work-mode before re-entry. */
-        if(!strncmp(frame, "0666", 4))
-            g_bt_autonext.bt_mux = !strcmp(frame, "0666000C0002");
-        g_bt_autonext.departed = !g_bt_autonext.bt_mux || strcmp(frame, "0657000C0008") != 0;
+        if(is_06d5 || !strncmp(frame, "0666", 4))
+            g_bt_autonext.bt_mux = bt_work_mode || !strcmp(frame, "0666000C0002");
+        g_bt_autonext.departed = !g_bt_autonext.bt_mux ||
+                                 (!bt_work_mode && strcmp(frame, "0657000C0008") != 0);
     }
     return rc;
 }

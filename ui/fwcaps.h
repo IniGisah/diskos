@@ -54,6 +54,7 @@ int fw_has_third_party_apps(void);    /* 1 = /run/fiio-apps/launch + third_party
 int fw_has_eq_name_sync(void);        /* 1 = 0677 SET_MULTI_EQ_NAME / 0627 GET_MULTI_EQ_NAME */
 int fw_has_dsd_d2p(void);             /* 1 = DSD_MODE_D2P + DSD256 support */
 int fw_has_poweroff_charge(void);     /* 1 = mq_player writes power_off_mark for S22chargeanim */
+int fw_has_adb(void);                 /* 1 = stock V2.73 adbd + USB mode 3 gadget */
 
 /* Initial receiver target only; older/unknown firmware has no qualified contract. */
 int fw_airplay_receiver(void);

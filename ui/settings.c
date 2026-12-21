@@ -154,6 +154,7 @@ static void apply_return_stock(int v){
     ui_toast("Returning to stock UI...");
     exit(0);
 }
+void settings_return_to_stock(void){ apply_return_stock(0); }
 static const char *dsd_mode_label(void){
     int m = mdb_sysconfig_dsd_mode();
     if(fw_has_dsd_d2p() && (m < 0 || m == 3)) return "D2P (DSD256)";

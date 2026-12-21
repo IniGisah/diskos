@@ -20,6 +20,8 @@ int custom_home_bg_enabled(void);
 int custom_home_bg_overlay_pct(void);
 int custom_home_bg_has_image(void);
 int custom_home_bg_import(const char *src_path);
+int custom_home_bg_import_ex(const char *src_path, int *out_artdec_rc);
+unsigned char *custom_home_bg_render_preview(const char *src_path, int *w, int *h);
 void custom_home_bg_open_picker(void);
 
 #endif /* CUSTOM_HOME_BG_H */

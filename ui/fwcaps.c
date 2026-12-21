@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Verified RE data points (see RE_CATALOGUE / the V228 delta):
  *   V2.09  gain set = tag 0645   (no 0649 handler)
@@ -92,6 +93,7 @@ int fw_has_third_party_apps(void){ return fw_os_ver() == 273; }
 int fw_has_eq_name_sync(void){ return fw_os_ver() == 273; }
 int fw_has_dsd_d2p(void){ return fw_os_ver() == 273; }
 int fw_has_poweroff_charge(void){ return fw_os_ver() == 273; }
+int fw_has_adb(void){ return fw_os_ver() == 273 && access("/usr/bin/adbd", X_OK) == 0; }
 
 const char *fw_gain_tag(void){
     int v = fw_os_ver();

@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -232,13 +233,25 @@ static int write_png360_atomic(const unsigned char *bgra, const char *dst){
     return 0;
 }
 
-static int render_bgra_via_artdec(const char *src, unsigned char *bgra_out){
-    const char *artdec = access("/opt/diskos/bin/diskos-artdec", X_OK) == 0
-        ? "/opt/diskos/bin/diskos-artdec"
-        : (access("/tmp/diskos-app/bin/diskos-artdec", X_OK) == 0
-           ? "/tmp/diskos-app/bin/diskos-artdec" : NULL);
-    if(!artdec) return -1;
+static const char *find_artdec_bin(void){
+    const char *first = getenv("DISKOS_APP_MODE") ? "/tmp/diskos-app/bin/diskos-artdec" : "/opt/diskos/bin/diskos-artdec";
+    const char *second = getenv("DISKOS_APP_MODE") ? "/opt/diskos/bin/diskos-artdec" : "/tmp/diskos-app/bin/diskos-artdec";
+    if(access(first, X_OK) == 0) return first;
+    if(access(second, X_OK) == 0) return second;
+    return NULL;
+}
 
+static int file_is_jpeg(const char *path){
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if(fd < 0) return 0;
+    unsigned char b[3] = {0};
+    ssize_t n = read(fd, b, sizeof b);
+    close(fd);
+    return n == 3 && b[0] == 0xFF && b[1] == 0xD8 && b[2] == 0xFF;
+}
+
+static int run_artdec_saver(const char *artdec, const char *src, unsigned char *bgra_out, int *out_rc){
+    if(out_rc) *out_rc = -1;
     char tmp_bgra[] = "/tmp/.diskos-homebg-XXXXXX";
     int tfd = mkstemp(tmp_bgra);
     if(tfd < 0) return -1;
@@ -248,12 +261,17 @@ static int render_bgra_via_artdec(const char *src, unsigned char *bgra_out){
     pid_t pid = fork();
     if(pid < 0) return -1;
     if(pid == 0){
+        /* Close inherited fds so diskos-artdec's RLIMIT_NOFILE=16 never hits EMFILE. */
+        for(int fd = 3; fd < 64; fd++) close(fd);
         execl(artdec, "diskos-artdec", "saver", src, tmp_bgra, (char *)NULL);
         _exit(127);
     }
     int status = 0;
     while(waitpid(pid, &status, 0) < 0 && errno == EINTR){}
-    if(!WIFEXITED(status) || WEXITSTATUS(status) != 0){
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if(out_rc) *out_rc = rc;
+    if(rc != 0){
+        fprintf(stderr, "home_bg: artdec failed for %s (status=0x%x rc=%d)\n", src, status, rc);
         unlink(tmp_bgra);
         return -1;
     }
@@ -267,6 +285,72 @@ static int render_bgra_via_artdec(const char *src, unsigned char *bgra_out){
     close(fd);
     unlink(tmp_bgra);
     return ok ? 0 : -1;
+}
+
+static int djpeg_downscale_to_bmp(const char *src, const char *dst_bmp){
+    if(access("/usr/bin/djpeg", X_OK) != 0) return -1;
+    pid_t pid = fork();
+    if(pid < 0) return -1;
+    if(pid == 0){
+        for(int fd = 3; fd < 64; fd++) close(fd);
+        struct rlimit core = { 0, 0 };
+        struct rlimit fsz  = { 16u << 20, 16u << 20 };
+        struct rlimit as   = { 76u << 20, 76u << 20 };
+        (void)setrlimit(RLIMIT_CORE, &core);
+        (void)setrlimit(RLIMIT_FSIZE, &fsz);
+        (void)setrlimit(RLIMIT_AS, &as);
+        execl("/usr/bin/djpeg", "djpeg", "-scale", "1/4", "-bmp", "-maxmemory", "52000",
+              "-outfile", dst_bmp, src, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    while(waitpid(pid, &status, 0) < 0 && errno == EINTR){}
+    if(!WIFEXITED(status) || WEXITSTATUS(status) != 0){
+        fprintf(stderr, "home_bg: djpeg fallback failed for %s (status=0x%x)\n", src, status);
+        unlink(dst_bmp);
+        return -1;
+    }
+    return 0;
+}
+
+static int render_bgra_via_artdec(const char *src, unsigned char *bgra_out, int *out_rc){
+    if(out_rc) *out_rc = -1;
+    const char *artdec = find_artdec_bin();
+    if(!artdec){
+        fprintf(stderr, "home_bg: diskos-artdec not found\n");
+        return -1;
+    }
+
+    int rc = -1;
+    if(run_artdec_saver(artdec, src, bgra_out, &rc) == 0){
+        if(out_rc) *out_rc = 0;
+        return 0;
+    }
+
+    /* Fallback for large progressive JPEGs that exceed artdec's 52 MiB budget:
+     * use stock /usr/bin/djpeg DCT 1/4 downscale to a temp BMP, then render to 360x360 BGRA. */
+    if(rc == 6 && file_is_jpeg(src) && access("/usr/bin/djpeg", X_OK) == 0){
+        char tmp_bmp[] = "/tmp/.diskos-djpeg-XXXXXX";
+        int bfd = mkstemp(tmp_bmp);
+        if(bfd >= 0){
+            close(bfd);
+            unlink(tmp_bmp);
+            if(djpeg_downscale_to_bmp(src, tmp_bmp) == 0){
+                int rc2 = -1;
+                int ok = (run_artdec_saver(artdec, tmp_bmp, bgra_out, &rc2) == 0);
+                unlink(tmp_bmp);
+                if(ok){
+                    if(out_rc) *out_rc = 0;
+                    return 0;
+                }
+            } else {
+                unlink(tmp_bmp);
+            }
+        }
+    }
+
+    if(out_rc) *out_rc = rc;
+    return -1;
 }
 
 static int copy_png_atomic(const char *src, const char *dst){
@@ -366,7 +450,7 @@ int custom_home_bg_has_image(void){
         if(!(g_lazy_failed && g_lazy_fail_mtime == png_st.st_mtime && g_lazy_fail_size == png_st.st_size)){
             unsigned char *bgra = (unsigned char *)malloc(HOME_BG_BGRA_SIZE);
             if(bgra){
-                if(render_bgra_via_artdec(HOME_BG_IMG_PATH, bgra) == 0 &&
+                if(render_bgra_via_artdec(HOME_BG_IMG_PATH, bgra, NULL) == 0 &&
                    write_bmp360_atomic(bgra, HOME_BG_BMP_PATH) == 0){
                     lv_image_cache_drop(HOME_BG_LV_SRC);
                     g_lazy_failed = 0;
@@ -383,7 +467,21 @@ int custom_home_bg_has_image(void){
     return bmp_ok;
 }
 
-int custom_home_bg_import(const char *src_path){
+unsigned char *custom_home_bg_render_preview(const char *src_path, int *w, int *h){
+    if(!src_path || !src_path[0]) return NULL;
+    unsigned char *bgra = (unsigned char *)malloc(HOME_BG_BGRA_SIZE);
+    if(!bgra) return NULL;
+    if(render_bgra_via_artdec(src_path, bgra, NULL) != 0){
+        free(bgra);
+        return NULL;
+    }
+    if(w) *w = (int)HOME_BG_DIM;
+    if(h) *h = (int)HOME_BG_DIM;
+    return bgra;
+}
+
+int custom_home_bg_import_ex(const char *src_path, int *out_artdec_rc){
+    if(out_artdec_rc) *out_artdec_rc = -1;
     if(!src_path || strncmp(src_path, "/tmp/sdcard/CustomCover/", 24) != 0) return -1;
     ensure_fiio_dir();
     unsigned char *bgra = (unsigned char *)malloc(HOME_BG_BGRA_SIZE);
@@ -395,7 +493,7 @@ int custom_home_bg_import(const char *src_path){
         free(bgra);
         return -1;
     }
-    decoded = (render_bgra_via_artdec(src_path, bgra) == 0);
+    decoded = (render_bgra_via_artdec(src_path, bgra, out_artdec_rc) == 0);
     if(decoded && dot && !strcasecmp(dot, ".png")){
         png_ok = (copy_png_atomic(src_path, HOME_BG_IMG_PATH) == 0);
     }
@@ -422,12 +520,23 @@ int custom_home_bg_import(const char *src_path){
     return 0;
 }
 
+int custom_home_bg_import(const char *src_path){
+    return custom_home_bg_import_ex(src_path, NULL);
+}
+
 static void on_home_bg_picked(const char *path, const csp_entry *en){
     (void)en;
-    if(custom_home_bg_import(path) == 0){
+    int artdec_rc = -1;
+    if(custom_home_bg_import_ex(path, &artdec_rc) == 0){
         custom_picker_set_use_cb(NULL);
         ui_toast("Home background applied");
         screen_back();
+    } else if(artdec_rc == 6){
+        ui_toast("Image too large (max 8 MP / 16 MB)");
+    } else if(artdec_rc == 4){
+        ui_toast("Unsupported image format");
+    } else if(artdec_rc == 5){
+        ui_toast("Image file is invalid");
     } else {
         ui_toast("Could not import image");
     }

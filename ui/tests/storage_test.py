@@ -94,7 +94,7 @@ typedef void lv_timer_t;
 static void lv_timer_set_period(lv_timer_t *t, uint32_t p){ (void)t; (void)p; }
 static int g_screen_off = 0;
 static uint32_t test_clock;
-static int test_mounted=1, test_exported, test_host, test_guarded=1, test_scan;
+static int test_mounted=1, test_exported, test_host, test_guarded=1, test_scan, test_app_usb_blocked;
 static int test_sends, test_fail, test_export_sends, test_seed, test_lib_checks;
 static int g_playing;
 static _Atomic int g_source_mode;
@@ -103,7 +103,16 @@ static void ui_toast(const char *s){ (void)s; }
 static void art_cancel(void){}
 static void modelock_open(int mode){ (void)mode; }
 static void modelock_close(void){}
-static void bt_rx_worker_ensure(void){}
+static void debug_serial_suspend_for_usb(void){}
+static void route_clear_for_source_switch(void){}
+static int bt_radio_on(void){ return 0; }
+static void bt_output_suspend_for_rx(const char *m){ (void)m; }
+static void bt_rx_prepare_exit(void){}
+static void bt_output_resume_after_rx(int a){ (void)a; }
+static void bt_rx_enter(void){}
+static void ui_status_refresh(void){}
+static void bt_rx_ui_cleanup(void){}
+static int cfg_get_int(const char *k, int d){ (void)k; return d; }
 typedef enum { SCR_NOWPLAYING = 0, SCR_WORKMODE } screen_id_t;
 static void screen_show(int s){ (void)s; }
 static int screen_current(void){ return 0; }
@@ -127,6 +136,7 @@ unsigned ipc_rx_frames(void){ return test_rx_frames; }
 int ui_player_settling(void){ return test_settling; }
 static void ui_library_check(void){ test_lib_checks++; }   /* Cover Flow refresh request; counted, not run */
 static void custom_picker_dark(void){}   /* no CustomCover preview is open in these storage fixtures */
+int ui_usb_storage_blocked_by_app_mode(void){ return test_app_usb_blocked; }
 int ipc_send_cmd(const char *s){
     test_sends++;
     if(test_fail) return -1;
@@ -154,7 +164,7 @@ static void reset(void){
     unlink(SD_EXPORT_MARKER);
     test_clock=0; test_mounted=1; test_exported=0; test_host=0;
     test_guarded=1; test_scan=0; test_sends=0; test_fail=0; test_export_sends=0; test_seed=0; test_lib_checks=0;
-    test_player_ready=1; test_settling=0; test_rx_frames=1;
+    test_player_ready=1; test_settling=0; test_rx_frames=1; test_app_usb_blocked=0;
     g_sd_hold=0; g_sd_phase=SD_LOCAL; g_source_mode=0; g_sd_reissue=0;
     atomic_store(&g_sd_writable,1); atomic_store(&g_sd_writers,0);
     storage_init(); assert(sd_io_allowed() && ui_local_playback_allowed());
@@ -216,6 +226,10 @@ int main(void){
     reset(); test_settling=1;
     assert(ui_set_source_mode(3)<0 && test_sends==0 && sd_io_allowed());
     puts("PASS unprotected player, active scan, unready player, or active settle reject before pausing media");
+
+    reset(); test_app_usb_blocked=1;
+    assert(ui_set_source_mode(3)<0 && test_sends==0 && g_sd_phase==SD_LOCAL && sd_io_allowed());
+    puts("PASS App Mode cwd pin refuses USB storage before holding SD access");
 
     reset(); assert(ui_set_source_mode(3)==0); test_fail=1; storage_tick(NULL);
     assert(g_sd_phase==SD_UNKNOWN && !sd_io_allowed());

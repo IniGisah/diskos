@@ -3,6 +3,7 @@
 #include "custom_picker_ui.h"
 #include "custom_saver_picker.h"
 #include "custom_saver_overlay.h"
+#include "custom_home_bg.h"
 #include "screens.h"
 #include "theme.h"
 #include "theme_kit.h"
@@ -425,9 +426,12 @@ static int pv_picture(void){   /* 1 = a picture is shown; 0 = nothing usable, th
         s_please = 0; sd_io_end();
         return 0;
     }
-    if(strcmp(chip_text(&s_pe), "PNG") || s_pe.size > PK_STILL_BYTES || !sd_io_begin()) return 0;
+    if(!sd_io_begin()) return 0;
     int w = 0, h = 0;
-    s_ppx = custom_still_load(s_ppath, &w, &h);
+    if(!strcmp(chip_text(&s_pe), "PNG") && s_pe.size <= PK_STILL_BYTES)
+        s_ppx = custom_still_load(s_ppath, &w, &h);
+    if(!s_ppx)
+        s_ppx = custom_home_bg_render_preview(s_ppath, &w, &h);
     sd_io_end();
     if(!s_ppx) return 0;
     s_pdsc = (lv_image_dsc_t){ .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_ARGB8888, .w = (uint32_t)w, .h = (uint32_t)h,

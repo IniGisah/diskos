@@ -704,8 +704,9 @@ void ui_set_gain(int high){     if(high<0) return; const char *tag=fw_gain_tag()
 static void route_loss_invalidate_seek(void);
 void ui_set_output(int spdif){  if(spdif<0) return; route_loss_invalidate_seek(); modes_output_switch(spdif ? OUT_SPDIF : OUT_INTERNAL); } /* stop -> 0666 route -> 0657 -> resume, see modes.c */
 void ui_set_dac_filter(int idx){ if(idx<0||idx>5) return; char f[16]; snprintf(f,sizeof f,"0653000C%04X",idx); ipc_send_cmd(f); }
-/* ReplayGain / volume-levelling: 0718 (RE-confirmed, on-device-safe 2026-08-24). 0=Off 1=Track 2=Album. */
-void ui_set_replay_gain(int v){ if(v<0||v>2) return; char f[16]; snprintf(f,sizeof f,"0718000C%04X",(unsigned)v); ipc_send_cmd(f); }
+/* ReplayGain / volume-levelling: 0718. diskOS saves 0=Off 1=Track 2=Album; stock V2.40/V2.57/V2.73 mq_player reads
+ * album gain for 1 and track gain for 2 (inverted), so swap 1 and 2 on the wire. */
+void ui_set_replay_gain(int v){ if(v<0||v>2) return; if(v) v = 3 - v; char f[16]; snprintf(f,sizeof f,"0718000C%04X",(unsigned)v); ipc_send_cmd(f); }
 /* more settings decoded 2026-06-30 (RE_CATALOGUE section 5d) - config/mixer commands, applied on
  * live user change only (never blind-sent at boot). */
 void ui_set_gapless(int on){   if(on<0) return; ipc_send_cmd(on ? "0647000C0001" : "0647000C0000"); }
@@ -768,6 +769,37 @@ static int proc_is_app_supervisor(const char *proc_root, const char *pid_str){
     size_t a0 = strlen(buf);
     if(a0 + 1 >= n) return 0;
     return strcmp(buf + a0 + 1, "--app") == 0;
+}
+/* V2.73 fiio_init.sh runs `cd "$app_dir" && exec mq_player --app ...` and mq_player never
+ * calls chdir("/"), pinning /proc/<pid>/cwd on /tmp/sdcard so plain `umount` fails EBUSY. */
+int ui_usb_storage_blocked_by_app_mode(void){
+    if(!getenv("DISKOS_APP_MODE")) return 0;
+    DIR *d = opendir("/proc");
+    if(!d) return 1; /* fail closed in App Mode if /proc is unreadable */
+    struct dirent *e;
+    int blocked = 0;
+    while((e = readdir(d))){
+        if(e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char p[128], comm[64];
+        snprintf(p, sizeof p, "/proc/%s/comm", e->d_name);
+        FILE *f = fopen(p, "r");
+        if(!f) continue;
+        char *got = fgets(comm, sizeof comm, f);
+        fclose(f);
+        if(!got || strcmp(comm, "mq_player\n") != 0) continue;
+        if(!proc_is_app_supervisor("/proc", e->d_name)) continue;
+        snprintf(p, sizeof p, "/proc/%s/cwd", e->d_name);
+        char cwd[256];
+        ssize_t n = readlink(p, cwd, sizeof cwd - 1);
+        if(n < 0){ blocked = 1; break; }
+        cwd[n] = '\0';
+        if(!strcmp(cwd, "/tmp/sdcard") || !strncmp(cwd, "/tmp/sdcard/", 12)){
+            blocked = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return blocked;
 }
 /* /proc start time distinguishes a surviving player from a reused PID. The IPC
  * generation is recorded for diagnosis, but resets when the UI process restarts. */
@@ -1187,20 +1219,31 @@ static int route_bt(const char *mac, int automatic){
     int send_auto = !automatic ? 0 : conf;
     if(automatic && !send_auto) ipc_set_quiet(1);
     int rrc = 0;
+    int fwv = fw_os_ver();
     if(was_playing && route_send("0201000C0000", send_auto, gen) != 0) rrc = -1;   /* pause; abort route if it can't be sent (don't switch output unpaused) */
-    if(!rrc && route_send("0666000C0006", send_auto, gen) != 0) rrc = -1;     /* stock pre-stop: normalize local output state */
-    if(!rrc && route_send("0642000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* reset network/output mode */
-    if(!rrc && route_send("0657000C0008", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* work-mode 8 (required orchestration, not our work_mode) */
-    if(!rrc && route_send("06c1000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* initialize the player's BT subsystem */
-    /* A partial replacement may overwrite the accepted local output. Retain
-     * its tail, but normalize local again before finishing it on failure. */
-    if(!rrc && loss_accepted) g_route_loss.local_dirty = 1;
-    if(!rrc && route_send("0666000C0002", send_auto, gen) != 0) rrc = -1;     /* out_dev = BT source */
-    if(!rrc){
-        modes_output_reset();                               /* no longer on SPDIF / USB audio */
-        if(atomic_load(&g_source_mode) == 4) g_source_mode = 0;
+    if(fwv == 273){
+        /* V2.73 06d5 0006 atomically switches out_dev=BT + work_mode=LOCALPLAYER. */
+        if(!rrc && loss_accepted) g_route_loss.local_dirty = 1;
+        if(!rrc && route_send("06d5000C0006", send_auto, gen) != 0) rrc = -1;
+        if(!rrc){
+            modes_output_reset();
+            if(atomic_load(&g_source_mode) == 4) g_source_mode = 0;
+        }
+    } else {
+        if(!rrc && route_send("0666000C0006", send_auto, gen) != 0) rrc = -1;     /* stock pre-stop: normalize local output state */
+        if(!rrc && route_send("0642000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* reset network/output mode */
+        if(!rrc && route_send("0657000C0008", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* work-mode 8 (required orchestration, not our work_mode) */
+        if(!rrc && route_send("06c1000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* initialize the player's BT subsystem */
+        /* A partial replacement may overwrite the accepted local output. Retain
+         * its tail, but normalize local again before finishing it on failure. */
+        if(!rrc && loss_accepted) g_route_loss.local_dirty = 1;
+        if(!rrc && route_send("0666000C0002", send_auto, gen) != 0) rrc = -1;     /* out_dev = BT source */
+        if(!rrc){
+            modes_output_reset();                               /* no longer on SPDIF / USB audio */
+            if(atomic_load(&g_source_mode) == 4) g_source_mode = 0;
+        }
+        if(!rrc && route_send("0657000C0008", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;
     }
-    if(!rrc && route_send("0657000C0008", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;
     /* Inform mq_player of the auto-negotiated codec (06b3) across all firmware versions.
      * When user prefers LDAC but device only supports AAC/SBC, bt_codec_pick falls back cleanly
      * and sets mq_player's sample rate array to 44.1 kHz instead of leaving it in 96 kHz LDAC mode. */
@@ -1270,11 +1313,19 @@ static int route_analog_impl(int force, int resume_playing){
     if(was_playing && route_send("0201000C0000", automatic, gen) != 0) return -1;   /* pause; abort route if it can't be sent (don't switch output unpaused) */
     /* the route commands MUST land; if either fails, keep g_route_mac set + return failure so a
      * retry re-runs - clearing it would falsely say "on analog" and leave the player stuck on BT. */
-    if(!lost || !g_route_loss.accepted || g_route_loss.local_dirty){
-        if(route_send("0666000C0006", automatic, gen) != 0) return -1;  /* out_dev = analog/local DAC */
-        if(lost){ g_route_loss.accepted = 1; g_route_loss.local_dirty = 0; }
+    if(fw_os_ver() == 273){
+        /* V2.73 06d5 0000 atomically executes 0666 + 0642 0 + 0657 8. */
+        if(!lost || !g_route_loss.accepted || g_route_loss.local_dirty){
+            if(route_send("06d5000C0000", automatic, gen) != 0) return -1;
+            if(lost){ g_route_loss.accepted = 1; g_route_loss.local_dirty = 0; }
+        }
+    } else {
+        if(!lost || !g_route_loss.accepted || g_route_loss.local_dirty){
+            if(route_send("0666000C0006", automatic, gen) != 0) return -1;  /* out_dev = analog/local DAC */
+            if(lost){ g_route_loss.accepted = 1; g_route_loss.local_dirty = 0; }
+        }
+        if(route_send("0657000C0008", automatic, gen) != 0) return -1;
     }
-    if(route_send("0657000C0008", automatic, gen) != 0) return -1;
     if(!lost && st.have_track && st.position_ms > 0 && (!automatic || (st.player_confirmed && !st.provisional && st.player_generation == gen))) if(route_seek(st.position_ms, automatic, gen) != 0 && automatic) return -1;
     if(was_playing && resume_playing && route_send("0201000C0000", automatic, gen) != 0 && automatic) return -1;       /* play */
     if(lost || !resume_playing){
@@ -1608,6 +1659,38 @@ static int source_send(int mode){
     int v = fw_os_ver();
     if(v != 209 && v != 228 && v != 240 && v != 257 && v != 273) return -1;
     route_loss_invalidate_seek();
+    if(v == 273){
+        switch(mode){
+            case 0:
+                modes_output_reset();
+                return ipc_send_cmd("06d5000C0000");
+            case 1:
+                debug_serial_suspend_for_usb();
+                route_clear_for_source_switch();
+                modes_output_reset();
+                return ipc_send_cmd("06d5000C0001");
+            case 2:
+                if(bt_radio_on() || g_route_mac[0]){
+                    ipc_send_cmd("06c0000C0000");
+                    usleep(120000);
+                }
+                bt_output_suspend_for_rx(g_route_mac);
+                route_clear_for_source_switch();
+                modes_output_reset();
+                if(ipc_send_cmd("0818000C0000") < 0) return -1;
+                return ipc_send_cmd("06d5000C0003");
+            case 3:
+                debug_serial_suspend_for_usb();
+                route_clear_for_source_switch();
+                modes_output_reset();
+                usleep(100000);
+                return ipc_send_cmd("06d5000C0004");
+            case 4:
+                debug_serial_suspend_for_usb();
+                return ipc_send_cmd("06d5000C0002");
+        }
+        return -1;
+    }
     if(mode == 4){
         debug_serial_suspend_for_usb();
         if(ipc_send_cmd("0666000C0003") < 0) return -1;
@@ -1639,6 +1722,7 @@ static int source_send(int mode){
         case 3:
             debug_serial_suspend_for_usb();
             route_clear_for_source_switch();
+            usleep(100000);                              /* let player close decoder handle before umount */
             if(ipc_send_cmd("0642000C0001") < 0) return -1;
             return ipc_send_cmd("0657000C0008");
     }
@@ -1676,6 +1760,10 @@ int ui_set_source_mode(int mode){
         if(scanner_active()){ ui_toast("Let the library scan finish first"); return -1; }
         if(!storage_player_guarded()){ ui_toast("Storage protection is unavailable"); return -1; }
         if(!storage_media_local()){ ui_toast("SD card is not ready"); return -1; }
+        if(ui_usb_storage_blocked_by_app_mode()){
+            ui_toast("App Mode: Return to Stock UI for USB Storage");
+            return -1;
+        }
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += 200000000L; if(ts.tv_nsec >= 1000000000L){ ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
         if(pthread_mutex_timedlock(&g_sd_mode_mu, &ts) != 0){ ui_toast("SD card is busy - try again"); return -1; }
@@ -1687,6 +1775,7 @@ int ui_set_source_mode(int mode){
         sd_io_hold(); atomic_store(&g_sd_writable, 0); g_source_mode = 3;
         g_sd_phase = SD_DRAIN; g_sd_deadline = lv_tick_get() + 20000;
         art_cancel();
+        custom_picker_dark();
         pthread_mutex_unlock(&g_sd_mode_mu);
         modelock_open(3);
         return 0;
@@ -1916,7 +2005,7 @@ static void audio_restore_tick(void){
         case 0: tag = "0812"; managed = v >= 0; v = v ? 0 : 1; break;
         case 1: tag = fw_gain_tag(); managed = v >= 0 && tag != NULL; v = !!v; break;
         case 2: tag = "0653"; managed = v >= 0 && v <= 5; break;
-        case 3: tag = "0718"; managed = v >= 0 && v <= 2; break;
+        case 3: tag = "0718"; managed = v >= 0 && v <= 2; if(managed && v) v = 3 - v; break;   /* Track/Album -> stock 2/1 */
         case 4: tag = "0102"; if(book_session_active()) v = 4; managed = v >= 0 && v <= 4; break;
         case 5: tag = "0684"; managed = v >= 0 && v <= 2; break;
         case 6: tag = "0647"; managed = v >= 0; v = !!v; break;
@@ -2487,12 +2576,46 @@ int ui_pp_icon_playing(int real_playing){
     }
     return real_playing;
 }
+/* Max Volume limit on local output. Bluetooth uses VOL_MAX when the player confirms BT mux. */
+int ui_maxvol_setting(void){
+    int v = cfg_get_int("max_vol", -1);
+    return v < 10 ? -1 : v > VOL_MAX ? VOL_MAX : v;
+}
+int ui_volume_cap(void){
+    if(g_route_mac[0] && ipc_output_bt() == 1) return VOL_MAX;
+    int v = ui_maxvol_setting();
+    if(v >= 0) return v;
+    static unsigned asked_gen; static uint32_t asked_at; static int asked, tried;
+    unsigned gen = ipc_generation();
+    v = ipc_player_max_vol();
+    int fw = fw_os_ver();
+    /* no 0710 reply on V2.09 / V2.28; V2.73 on: 0710 sends the same a710 byte (P273@0x52f848 = P257@0x4ee45c) */
+    if(fw != 240 && fw != 257 && fw != 273) return v;
+    if((!asked || asked_gen != gen || v < 0) && (!tried || lv_tick_elaps(asked_at) >= 1000)){
+        tried = 1; asked_at = lv_tick_get();
+        if(ipc_send_probe("07100008") == 0){ asked = 1; asked_gen = gen; }
+    }
+    return v;
+}
+int ui_volume_clamp(int vol){
+    if(vol < 0) vol = 0;
+    if(vol > VOL_MAX) vol = VOL_MAX;
+    int cap = ui_volume_cap();
+    if(cap < 0){
+        int fw = fw_os_ver();
+        if(fw != 240 && fw != 257 && fw != 273) return vol;
+        track_state_t st; ipc_get_state(&st);
+        cap = st.volume_seq ? st.volume : 0;
+    }
+    return vol > cap ? cap : vol;
+}
 /* set absolute volume 0..120 via the decoded 0715 command (class-2:
  * 0715 + LEN(000C) + <level 4hex>).  The player maps this through the same
  * cs43131 gain path as the hardware vol keys. */
 int ui_set_volume(int vol){
     if(vol < 0) vol = 0;
     if(vol > VOL_MAX) vol = VOL_MAX;
+    if(ui_get_source_mode() != 2) vol = ui_volume_clamp(vol);
     char f[16]; snprintf(f, sizeof f, "0715000C%04X", vol);
     int rc = ipc_send_cmd(f);
     fprintf(stderr,"set volume %d -> %s (rc=%d)\n", vol, f, rc); fflush(stderr);
@@ -5465,6 +5588,9 @@ int main(int argc, char **argv){
     /* auto-scan + prewarm now start from sd_features_gate_cb, once the launcher verdict is known */
     /* Try to connect now; if the player's /ui queue isn't up yet (cold boot),
      * keep retrying in the background so the UI still comes up immediately. */
+    /* V2.73 builds a202 with a JSON library and obeys DLNA mode on 0100 (see ipc.c). */
+    ipc_set_a2_library(fw_os_ver() == 273);
+    ipc_set_dlna_local_guard(fw_os_ver() == 273);
     if(ipc_start()!=0){
         fprintf(stderr,"ipc not ready, retrying in background\n"); fflush(stderr);
         lv_timer_create(ipc_connect_retry_cb, 1000, NULL);

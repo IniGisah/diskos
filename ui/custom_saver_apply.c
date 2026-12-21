@@ -306,7 +306,7 @@ static custom_gif_status ga_apply(const char *src, custom_gif_decode_fn decode) 
 #define GS_TARGET "/usr/data/fiio/custom_cover.png"
 #define GS_NAME "custom_cover.png"
 #define GS_MAX_BYTES (16 << 20)    /* diskOS limits, see the header */
-#define GS_MAX_PIXELS 8000000ULL
+#define GS_MAX_PIXELS 8388608ULL
 #define GS_OUT_BYTES (2 << 20)
 #define GS_OUT_DIM 1024
 enum { GS_IDLE, GS_START, GS_WAIT, GS_FINAL, GS_DONE };

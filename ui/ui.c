@@ -4846,7 +4846,11 @@ static void vol_arc_cb(lv_event_t *e)
         if(receiver < 0) snprintf(b, sizeof b, "--");
         else snprintf(b, sizeof b, "%d%%", receiver);
     }
-    else snprintf(b, sizeof b, "%d/%d", v, VOL_MAX);
+    else {
+        int c = ui_volume_clamp(v);
+        if(c != v){ g_vol_suppress = 1; lv_arc_set_value(g_vol_arc, c); g_vol_suppress = 0; v = c; }
+        snprintf(b, sizeof b, "%d/%d", v, VOL_MAX);
+    }
     lv_label_set_text(g_vol_num, b);
     if(code == LV_EVENT_VALUE_CHANGED){
         if(lv_tick_elaps(g_vol_last_send) >= 120){

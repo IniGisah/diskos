@@ -141,6 +141,11 @@ void ipc_source_cancel_arm(uint64_t id);
  * publishes that frame's receiver metadata. 0 = refused (cancelled by ipc_source_cancel_arm). */
 uint64_t ipc_observe_arm(unsigned generation);
 unsigned ipc_generation(void);         /* bumps on each /ui reattach (player restart) - v2.40 one-shot re-arm */
+void ipc_set_a2_library(int on);       /* V2.73 a202 JSON library layout; set once before ipc_start() */
+void ipc_set_dlna_local_guard(int on); /* V2.73 0100 obeys DLNA mode; assert 0657 8 first */
+int  ipc_a710_cap(const char *buf, int n);
+int  ipc_player_max_vol(void);         /* last a710 cap this generation, or -1 */
+int  ipc_output_bt(void);              /* 1 = BT mux, 0 = non-BT mux, -1 = unknown this generation */
 int  ipc_tip_event(unsigned *seq);     /* last a60a TIP_INFO_EVENT (0x0212=connect, 0x0213=disconnect) */
 int  ipc_player_ready(void);          /* 1 once /player queue is open and accepting commands */
 void ipc_set_quiet(int q);             /* 1 to suppress user-facing error toast flag (background sync) */
