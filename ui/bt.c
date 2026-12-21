@@ -21,6 +21,7 @@ extern int ui_screen_backlight_on(void);
 #include "modelock.h"
 #include "radio_bt.h"
 #include "radio_cfg.h"
+#include "wifi.h"
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
@@ -2773,6 +2774,7 @@ void bt_power_set(int on){
         return;
     }
     if(!on && !bt_power_off_ready()) return;
+    bt_boot_off_cancel();
     if(on){
         cfg_set_int("bt_on", 1);atomic_store(&g_bt_radio_observed,1);   /* persist intent so boot restores it (mirror WiFi) */
         bt_enable();
@@ -2809,6 +2811,7 @@ int bt_toggle(void){
     }
     int on = !(bt_power_pending() || bt_control_on());   /* flip the active/pending control state cleanly */
     if(!on && !bt_power_off_ready()) return -1;
+    bt_boot_off_cancel();
     cfg_set_int("bt_on", on);atomic_store(&g_bt_radio_observed,!!on);
     if(on){
         bt_enable();
@@ -2889,8 +2892,62 @@ static void bootrestore_poll_cb(lv_timer_t *t){
         bootrestore_cancel();
     }
 }
+/* Allow time for player connection, its 9s startup settle, and a late HCI attach. */
+#define BT_BOOT_OFF_MS 30000u
+#define BT_BOOT_OFF_SETTLE_MS 9000u
+static lv_timer_t *g_boot_off_timer;
+static uint32_t g_boot_off_start;
+static uint32_t g_boot_off_confirmed_at;
+static unsigned g_boot_off_gen;
+static int g_boot_off_confirmed;
+
+void bt_boot_off_cancel(void){
+    if(g_boot_off_timer){ lv_timer_del(g_boot_off_timer); g_boot_off_timer = NULL; }
+    g_boot_off_confirmed = 0;
+}
+static int bt_boot_off_source_ok(void){
+    int mode = ipc_player_mode();
+    return ui_get_source_mode() == 0 && (mode < 0 || mode == 8) &&
+           !ui_receiver_in_use() && !ui_cast_session_active() && !ui_route_mac()[0];
+}
+static int bt_boot_off_allowed(void){
+    return g_boot_off_timer && lv_tick_elaps(g_boot_off_start) < BT_BOOT_OFF_MS &&
+           cfg_get_int("bt_on", 0) == 0 && bt_boot_off_source_ok();
+}
+static void boot_off_poll_cb(lv_timer_t *t){
+    if(t != g_boot_off_timer) return;
+    if(!bt_boot_off_allowed()){ bt_boot_off_cancel(); return; }
+    unsigned generation;
+    if(!ipc_confirmed_snapshot(&generation)){
+        g_boot_off_confirmed = 0;
+        ipc_send_probe("02020008");
+        return;
+    }
+    if(!g_boot_off_confirmed || g_boot_off_gen != generation){
+        g_boot_off_confirmed = 1;
+        g_boot_off_gen = generation;
+        g_boot_off_confirmed_at = lv_tick_get();
+        return;
+    }
+    if(lv_tick_elaps(g_boot_off_confirmed_at) < BT_BOOT_OFF_SETTLE_MS) return;
+    /* Wait for stock both-on radio arbitration before shutting BT off. */
+    if(fw_has_radio_boot_arbitration() && wifi_connectivity() < 0) return;
+    int mode = ipc_player_mode();
+    if(mode >= 0 && mode != 8) return;
+    if(bt_radio_native() != 1) return;
+    if(!bt_boot_off_allowed()){ bt_boot_off_cancel(); return; }
+    bt_boot_off_cancel();
+    fprintf(stderr, "bt: turning off idle controller after stock startup\n");
+    bt_disable();
+    bt_player_sync_off(0);
+    atomic_store(&g_bt_radio_observed, 0);
+    if(g_sw) lv_obj_clear_state(g_sw, LV_STATE_CHECKED);
+    list_msg(tr("Bluetooth is off"));
+    ui_status_refresh();
+}
 void bt_boot_restore(void){
     bootrestore_cancel();   /* replacement/off/already-up paths must not leave an old observer */
+    bt_boot_off_cancel();
     bt_init_intent();
     if(ui_get_source_mode() == 2) return;                 /* receiver owns the BT controller in mode 2 */
     if(cfg_get_int("bt_on", 0) != 1){
@@ -2900,6 +2957,10 @@ void bt_boot_restore(void){
             ui_status_refresh();
         }
         bt_player_sync_off(1);
+        if(bt_boot_off_source_ok()){
+            g_boot_off_start = lv_tick_get();
+            g_boot_off_timer = lv_timer_create(boot_off_poll_cb, 1000, NULL);
+        }
         return;              /* was off -> stay off */
     }
     if(bt_on()){ bt_ensure_services(); bt_autoroute_start(); return; }   /* already up (UI restart) */

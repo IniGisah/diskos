@@ -135,6 +135,7 @@ int  power_apply_charge(int on);
 int  power_charging(long *current_now, int *report);
 int  power_shutdown_request(void);
 int  power_shutdown_request_from_player(void);
+void power_sd_remount_ro(const char *who);  /* best-effort flush-side MS_REMOUNT|MS_RDONLY on /tmp/sdcard */
 /* UI thread, using the existing 3 s status poll; these run during playback and screen-off too. */
 int power_battery_capacity(void);   /* percent, -1 when missing/malformed/out of range */
 void power_battery_observe(int capacity, int charging);

@@ -537,34 +537,146 @@ _V273_PRE_START = (
     "# the umount; on a busy (mounted) card that empties the card. /opt/diskos/bin/rm refuses card\n"
     "# operands. Exported HERE (before any launch) so start_fiio(), third_party_return and stock fallback\n"
     "# all inherit it.\n"
+    "_dk_ui_exited=0\n"
+    "_dk_only=0\n"
+    "_dk_own=0\n"
+    "_dk_latch=0\n"
+    "_dk_light_pending=0\n"
     + _GUARD_PATH_LINE + "\n" + _NAMES_PATH
     + _OTA_HELPERS
 )
 _V273_OTA_BRANCH = (
     "    " + _OTA_BRANCH_BEGIN +
     "    " + _IF_LINE + " && diskos_ota_build; then\n"
+    "        _dk_n=; read _dk_n _dk_x < /proc/uptime\n"
+    "        printf '%s\\n' \"${_dk_n%.*}\" > /tmp/.diskos_ui_t0 2>/dev/null || _dk_latch=1\n"
     "        FIIO_UI_STARTUP_REASON=\"$startup_reason\" " + _LAUNCH_CMD + "\n"
     "        PID_UI=$!\n"
+    "        _dk_own=1\n"
     "        sleep 2\n"
     "        /usr/data/mq_player &\n"
     "        PID_PLAYER=$!\n"
     "    " + _OTA_BRANCH_END
+)
+_V273_UI_ONLY_GUARD = (
+    "    # --- diskOS V2.73 UI-only crash recovery ---\n"
+    '    if [ "$_dk_only" = 1 ]; then\n'
+    "        _dk_go=1\n"
+    "        _dk_f=0\n"
+    '        [ "$_dk_latch" = 1 ] && _dk_go=0\n'
+    "        if [ -L /tmp/.diskos_ui_t0 ] || [ -L /tmp/.diskos_ui_fail ] || [ ! -f /tmp/.diskos_ui_t0 ]; then\n"
+    "            _dk_go=0\n"
+    "        else\n"
+    "            _dk_t0=; read _dk_t0 < /tmp/.diskos_ui_t0\n"
+    "            [ -f /tmp/.diskos_ui_fail ] && read _dk_f < /tmp/.diskos_ui_fail\n"
+    "            _dk_n=; read _dk_n _dk_x < /proc/uptime; _dk_n=${_dk_n%.*}\n"
+    '            case "$_dk_t0" in ""|*[!0-9]*) _dk_go=0;; esac\n'
+    '            case "$_dk_f" in ""|*[!0-9]*) _dk_go=0;; esac\n'
+    '            case "$_dk_n" in ""|*[!0-9]*) _dk_go=0;; esac\n'
+    '            if [ "$_dk_go" = 1 ]; then\n'
+    '                if [ "$_dk_f" -ge 2 ]; then\n'
+    "                    _dk_go=0\n"
+    '                elif [ "${_dk_st:-0}" != 0 ] || [ "$((_dk_n - _dk_t0))" -lt 30 ]; then\n'
+    "                    _dk_f=$((_dk_f + 1))\n"
+    "                else\n"
+    "                    _dk_f=0\n"
+    "                fi\n"
+    '                [ "$_dk_f" -ge 2 ] && _dk_go=0\n'
+    "            fi\n"
+    "        fi\n"
+    '        if [ "$_dk_go" = 1 ]; then\n'
+    "            rm -f /tmp/.diskos_ui_chk /tmp/.diskos_ui_chk.tmp\n"
+    "            (\n"
+    "                grep '^SHA256=' /etc/diskos_manifest 2>/dev/null | {\n"
+    "                    IFS== read _dk_k _dk_m\n"
+    "                    sha256sum /opt/diskos/mq_ui 2>/dev/null | {\n"
+    "                        read _dk_h _dk_r\n"
+    '                        if [ -n "$_dk_m" ] && [ "$_dk_h" = "$_dk_m" ]; then echo ok; else echo no; fi > /tmp/.diskos_ui_chk.tmp\n'
+    "                    }\n"
+    "                }\n"
+    "                mv -f /tmp/.diskos_ui_chk.tmp /tmp/.diskos_ui_chk\n"
+    "            ) &\n"
+    "            _dk_w=0\n"
+    '            while [ "$_dk_w" -lt 10 ] && [ ! -f /tmp/.diskos_ui_chk ]; do\n'
+    "                sleep 1\n"
+    "                _dk_w=$((_dk_w + 1))\n"
+    "            done\n"
+    "            _dk_r=no\n"
+    "            [ -f /tmp/.diskos_ui_chk ] && read _dk_r < /tmp/.diskos_ui_chk\n"
+    "            rm -f /tmp/.diskos_ui_chk /tmp/.diskos_ui_chk.tmp\n"
+    '            [ "$_dk_r" = ok ] || _dk_go=0\n'
+    "        fi\n"
+    '        [ "$_dk_go" = 1 ] || _dk_f=2\n'
+    "        printf '%s\\n' \"$_dk_f\" > /tmp/.diskos_ui_fail 2>/dev/null || _dk_go=0\n"
+    '        if [ "$_dk_go" = 1 ]; then\n'
+    "            _dk_n=; read _dk_n _dk_x < /proc/uptime\n"
+    "            printf '%s\\n' \"${_dk_n%.*}\" > /tmp/.diskos_ui_t0 2>/dev/null || _dk_go=0\n"
+    "        fi\n"
+    '        if [ "$_dk_go" = 1 ]; then\n'
+    '            PATH=/opt/diskos:$PATH FIIO_UI_STARTUP_REASON="$startup_reason" mq_ui &\n'
+    "            PID_UI=$!\n"
+    "            _dk_own=1\n"
+    "        else\n"
+    "            _dk_latch=1\n"
+    "            _dk_own=0\n"
+    '            FIIO_UI_STARTUP_REASON="$startup_reason" mq_ui &\n'
+    "            PID_UI=$!\n"
+    "        fi\n"
+    "        return 0\n"
+    "    fi\n"
+    "    # --- end diskOS V2.73 UI-only crash recovery ---\n"
 )
 _V273_BLOCK = (
     "    # READINESS GATE: /tmp/.diskos_ready is written by S97 only when it COMPLETED and left a verified\n"
     "    # override in place. It is on tmpfs, so it means 'this boot'.\n"
     "    # STOCK SELECTION: S96 sampled the boot preference and the Vol-Up override once, before any diskOS\n"
     "    # code ran, and recorded the result.\n"
+    "    _dk_own=0\n"
+    + _V273_UI_ONLY_GUARD
     + _V273_OTA_BRANCH +
     "    el" + _IF_LINE + "; then\n"
     "        # diskOS override: run our UI + the player from /usr/data (persists across\n"
     "        # rootfs flashes).  Falls back to the stock rootfs binaries if either is absent.\n"
+    "        _dk_n=; read _dk_n _dk_x < /proc/uptime\n"
+    "        printf '%s\\n' \"${_dk_n%.*}\" > /tmp/.diskos_ui_t0 2>/dev/null || _dk_latch=1\n"
     "        FIIO_UI_STARTUP_REASON=\"$startup_reason\" /usr/data/mq_ui &\n"
     "        PID_UI=$!\n"
+    "        _dk_own=1\n"
     "        sleep 2\n"
     "        /usr/data/mq_player &\n"
     "        PID_PLAYER=$!\n"
     '    elif ' + _SELECT_LINE + ' && [ -f /tmp/.diskos_ready ] && [ "$COREDUMP_FLAG" = "1" ]; then'
+)
+_V273_LIGHT_ANCHOR = "        echo 0 > /sys/bus/platform/drivers/pwm-backlight/backlight/backlight/backlight/brightness\n"
+_V273_LIGHT_INSERT = (
+    "        # --- diskOS boot hook V2.73 backlight ---\n"
+    "        _dk_light_pending=1\n"
+    '        if [ "$_dk_own" != 1 ] || [ "$COREDUMP_FLAG" = 1 ] || ! kill -0 "$PID_PLAYER" 2>/dev/null; then\n'
+    "            _dk_light_pending=0\n"
+    + _V273_LIGHT_ANCHOR +
+    "        fi\n"
+    "        # --- end diskOS boot hook V2.73 backlight ---\n"
+)
+_V273_LOOP_ANCHOR = "        stop_fiio crash\n"
+_V273_LOOP_BLOCK = (
+    "        # --- diskOS boot hook V2.73 loop ---\n"
+    "        _dk_ui_exited=0\n"
+    "        _dk_st=0\n"
+    '        if [ "$failed_process" = mq_ui ] && [ "$_dk_own" = 1 ] && [ "$COREDUMP_FLAG" != 1 ]; then\n'
+    '            wait "$PID_UI" 2>/dev/null\n'
+    "            _dk_st=$?\n"
+    '            if kill -0 "$PID_PLAYER" 2>/dev/null; then\n'
+    "                _dk_ui_exited=1\n"
+    "                _dk_only=1\n"
+    "                start_fiio\n"
+    "                _dk_only=0\n"
+    "                continue\n"
+    "            fi\n"
+    '            if [ "$_dk_light_pending" = 1 ]; then\n'
+    + _V273_LIGHT_ANCHOR +
+    "            fi\n"
+    "        fi\n"
+    "        # --- end diskOS boot hook V2.73 loop ---\n"
 )
 _V273_STOP_TERM_OLD = '        kill -TERM "$PID_PLAYER" "$PID_UI" 2>/dev/null\n'
 _V273_STOP_TERM_NEW = (
@@ -622,6 +734,12 @@ def _validate_boot_hook(fi):
     if is_v273:
         if fi.count(_V273_OTA_BRANCH) != 1:
             bad("does not contain exactly one V2.73 OTA branch (gated on diskos_ota_build)")
+        if fi.count(_V273_UI_ONLY_GUARD) != 1:
+            bad("does not contain exactly one V2.73 UI-only crash recovery guard")
+        if fi.count(_V273_LIGHT_INSERT) != 1:
+            bad("does not contain exactly one V2.73 backlight guard")
+        if fi.count(_V273_LOOP_BLOCK + _V273_LOOP_ANCHOR) != 1:
+            bad("does not contain exactly one V2.73 main-loop UI-only recovery block")
         if fi.count(_OTA_HELPERS) != 1 or fi.find(_OTA_HELPERS) > fi.find(_V273_START_HEAD):
             bad("lacks the OTA helper functions before start_fiio()")
     else:
@@ -713,6 +831,8 @@ def _patched_boot_bytes(raw):
             raise BuildError("V2.73 boot-hook anchor (start_fiio) missing or ambiguous in fiio_init.sh.", code="E223")
         if s.count(_V273_STOP_TERM_OLD) != 1 or s.count(_V273_STOP_KILL_OLD) != 1:
             raise BuildError("V2.73 stop_fiio anchor missing or ambiguous in fiio_init.sh.", code="E223")
+        if s.count(_V273_LIGHT_ANCHOR) != 1 or s.count(_V273_LOOP_ANCHOR) != 1:
+            raise BuildError("V2.73 backlight or main-loop anchor missing or ambiguous in fiio_init.sh.", code="E223")
         if "APP_REQUEST_DIR=/run/fiio-apps" not in s or "APP_REQUEST=$APP_REQUEST_DIR/launch" not in s or "run_third_party_app" not in s:
             raise BuildError("V2.73 third-party app handover missing from fiio_init.sh.", code="E223")
         # Insert SD guard, network names PATH, and OTA helpers right before start_fiio()
@@ -725,6 +845,9 @@ def _patched_boot_bytes(raw):
         # Ensure OTA-launched mq_ui / diskos-launch children are cleanly terminated on handover/crash
         s = s.replace(_V273_STOP_TERM_OLD, _V273_STOP_TERM_NEW, 1)
         s = s.replace(_V273_STOP_KILL_OLD, _V273_STOP_KILL_NEW, 1)
+        # Guard backlight blanking and recover dead UI without killing a live player
+        s = s.replace(_V273_LIGHT_ANCHOR, _V273_LIGHT_INSERT, 1)
+        s = s.replace(_V273_LOOP_ANCHOR, _V273_LOOP_BLOCK + _V273_LOOP_ANCHOR, 1)
         return s.encode("utf-8")
     n = s.count(_LAUNCH)
     if n != 1:

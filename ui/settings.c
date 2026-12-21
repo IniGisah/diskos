@@ -640,6 +640,7 @@ static void restart_tick(lv_timer_t *t){
         g_rst_sync = 0;
         if(!WIFEXITED(st) || WEXITSTATUS(st) != 0){ restart_fail("Couldn't restart - card flush failed"); return; }
         stop_child(&g_rst_clock);   /* the RTC save had the whole wait; a still-running one is stuck */
+        power_sd_remount_ro("restart");
         reboot(RB_AUTOBOOT);        /* direct syscall: no shell, no PATH, no binary on disk */
         bounded_detached("reboot", 5000);   /* only reached if the syscall was refused */
         restart_fail("Couldn't restart - try again");
@@ -988,6 +989,7 @@ static const setting_t TABLE[] = {
     { "Battery & Power", NULL, "Charge Temp Limit", ST_CHOICE, "charge_temp_max", 0,0,0, OPT_CHGTEMP, CHARGER_TEMP_N, NULL, apply_charge_cfg, 0 },
     { "Battery & Power", NULL, "Idle Power-off", ST_CHOICE, "idle_off_idx", 0,0,0, OPT_IDLE_OFF, POWER_IDLE_N, NULL, NULL, 0 },
     { "Battery & Power", NULL, "Battery Usage History", ST_ACTION, NULL, 0,0,0, NULL, 0, LV_SYMBOL_RIGHT, apply_usage_history, 0 },
+    { "Battery & Power", NULL, "Shut down", ST_ACTION, "shutdown_act", 0,0,0, NULL, 0, NULL, apply_shutdown, 0 },
     /* ---- Device ---- */
     { "Device", "Language and clock", "Language",    ST_CHOICE, "language", 0,0,0, i18n_lang_names, LANG_COUNT, NULL, apply_language, LANG_EN },
     { "Device", "Language and clock", "Automatic Time", ST_TOGGLE, "auto_time", 0,1,1, NULL, 0, NULL, apply_auto_time, 1 },
@@ -1094,7 +1096,8 @@ static int setting_unavailable(const setting_t *s){
                        || (!strcmp(s->cfg_key, "ota_allow") && (getenv("DISKOS_APP_MODE") != NULL || !ota_supported(&OTA_DEV)))
                        || (!strcmp(s->cfg_key, "ota_auto") && (getenv("DISKOS_APP_MODE") != NULL || !ota_supported(&OTA_DEV)))
                        || ((!strcmp(s->cfg_key, "idle_off_idx")
-                            || !strcmp(s->cfg_key, "sleep_action")) && !power_supported())
+                            || !strcmp(s->cfg_key, "sleep_action")
+                            || !strcmp(s->cfg_key, "shutdown_act")) && !power_supported())
                        || ((!strcmp(s->cfg_key, CTL_CFG_ROT) || !strcmp(s->cfg_key, "key_single")
                             || !strcmp(s->cfg_key, "key_double") || !strcmp(s->cfg_key, "key_long")) && !ctl_supported()));
 }

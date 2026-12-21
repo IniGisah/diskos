@@ -109,6 +109,7 @@ static int bt_radio_on(void){ return 0; }
 static void bt_output_suspend_for_rx(const char *m){ (void)m; }
 static void bt_rx_prepare_exit(void){}
 static void bt_output_resume_after_rx(int a){ (void)a; }
+static void bt_boot_off_cancel(void){}
 static void bt_rx_enter(void){}
 static void ui_status_refresh(void){}
 static void bt_rx_ui_cleanup(void){}

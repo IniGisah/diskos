@@ -255,12 +255,18 @@ pw_phase_t power_shutdown_tick(void){
         int r = g_pw.ops.sync_poll(g_pw.ops.ctx);
         if(r < 0){ pw_fail("Couldn't shut down - card flush failed"); break; }
         if(r == 1 && g_pw.announced){   /* the player already powers off: no 0806, just wait for it (a failure keeps the card closed) */
+#ifndef POWER_CORE_ONLY
+            power_sd_remount_ro("shutdown");
+#endif
             g_pw.phase = PW_HANDOFF; g_pw.t0 = g_pw.ops.now_ms(g_pw.ops.ctx);
         } else if(r == 1){
             /* 0806 is the stock sleep timer: 1 s should make the player run its own power-off routine within about 2 s.
              * UNVERIFIED: the player resets that counter every second while a separate state word equals 1
              * (mq_player_257.dis 0x4f4558-0x4f4560, 0x4f46a4); its meaning is not identified. The hand-off timeout below
              * covers it. */
+#ifndef POWER_CORE_ONLY
+            power_sd_remount_ro("shutdown");
+#endif
             if(g_pw.ops.send(g_pw.ops.ctx, "0806000C0001") != 0){ pw_fail("Couldn't shut down - try again"); break; }
             g_pw.phase = PW_HANDOFF; g_pw.t0 = g_pw.ops.now_ms(g_pw.ops.ctx);
         } else if(pw_elapsed() >= POWER_SYNC_MS){ g_pw.ops.sync_kill(g_pw.ops.ctx); pw_fail("Couldn't shut down - card busy, try again"); }
@@ -292,9 +298,43 @@ pw_phase_t power_shutdown_tick(void){
 #include "theme_kit.h"
 #include "i18n.h"
 #include <stdlib.h>
+#include <errno.h>
 #include <unistd.h>
 #include <signal.h>
+#include <sys/mount.h>
 #include <sys/wait.h>
+
+static int sd_is_mounted(void){
+    FILE *f = fopen("/proc/mounts", "r");
+    if(!f) return 0;
+    char line[512];
+    int found = 0;
+    while(fgets(line, sizeof line, f)){
+        if(strstr(line, " /tmp/sdcard ")){ found = 1; break; }
+    }
+    fclose(f);
+    return found;
+}
+void power_sd_remount_ro(const char *who){
+    if(!sd_is_mounted()) return;
+    if(mount(NULL, "/tmp/sdcard", NULL, MS_REMOUNT | MS_RDONLY, NULL) == 0){
+        fprintf(stderr, "%s: /tmp/sdcard remounted read-only\n", who ? who : "power");
+        return;
+    }
+    int err = errno;
+    if(err == EBUSY){
+        usleep(100000);
+        if(mount(NULL, "/tmp/sdcard", NULL, MS_REMOUNT | MS_RDONLY, NULL) == 0){
+            fprintf(stderr, "%s: /tmp/sdcard remounted read-only (retry)\n", who ? who : "power");
+            return;
+        }
+        err = errno;
+    }
+    if(err != EINVAL && err != ENOENT){
+        fprintf(stderr, "%s: /tmp/sdcard remount read-only failed: %s\n",
+                who ? who : "power", strerror(err));
+    }
+}
 
 void ui_sd_quiesce_begin(void); int ui_sd_quiesce_drained(void); void ui_sd_quiesce_end(void); void ui_power_beams_end(void);   /* main.c */
 

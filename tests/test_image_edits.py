@@ -112,6 +112,16 @@ class EditTests(unittest.TestCase):
             'run_third_party_app() {\n'
             '    echo "$APP_REQUEST"\n'
             '}\n'
+            'while true; do\n'
+            '    if ! kill -0 "$PID_UI" 2>/dev/null; then\n'
+            '        failed_process=mq_ui\n'
+            '        echo 0 > /sys/bus/platform/drivers/pwm-backlight/backlight/backlight/backlight/brightness\n'
+            '    fi\n'
+            '    if [ -n "$failed_process" ]; then\n'
+            '        stop_fiio crash\n'
+            '        start_fiio\n'
+            '    fi\n'
+            'done\n'
         ).encode('utf-8')
         v273_sha = hashlib.sha256(v273_raw).hexdigest()
         with mock.patch.object(ib, 'KNOWN_FIIO_INIT_SHA256', {v273_sha}), \
@@ -125,6 +135,9 @@ class EditTests(unittest.TestCase):
                     self.assertIn(b'PID_UI=$!', patched)
                     self.assertIn(b'PID_PLAYER=$!', patched)
                     self.assertIn(b'killall -TERM mq_ui diskos-launch', patched)
+                    self.assertIn(b'_dk_light_pending=1', patched)
+                    self.assertIn(b'_dk_only=1', patched)
+                    self.assertIn(b'UI-only crash recovery', patched)
                     self.assertNotIn(b'\r', patched)
             # Tampered V2.73 script must be rejected with E223
             for fs in self.backends():

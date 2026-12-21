@@ -572,9 +572,71 @@ static int wifi_dhcp_absent(void){
 }
 static int wifi_proc_eq(struct wifi_proc a, struct wifi_proc b){ return a.pid && a.pid == b.pid && a.start == b.start; }
 static int wifi_lease_signal_context(int sig);
+/* Use the same FIFO and single-byte commands as the stock BusyBox udhcpc signal handler.
+ * A successful write orders the request before every later diskOS request. Falls back to
+ * kill() if the daemon is not BusyBox or its FIFO is unavailable. */
+static int wifi_dhcp_pipe_fd(struct wifi_proc p, int mode){
+    char path[64], line[256];
+    struct stat image, stock;
+    snprintf(path, sizeof path, "/proc/%d/exe", p.pid);
+    if(stat(path, &image) || stat("/bin/busybox", &stock) ||
+       stock.st_dev != image.st_dev || stock.st_ino != image.st_ino) return -1;
+    snprintf(path, sizeof path, "/proc/%d/status", p.pid);
+    FILE *f = fopen(path, "r");
+    if(!f) return -1;
+    unsigned clear = 0;
+    while(fgets(line, sizeof line, f)){
+        char key[16], hex[40];
+        if(sscanf(line, "%15[^:]: %39[0123456789abcdefABCDEF]", key, hex) != 2) continue;
+        size_t n = strlen(hex);
+        unsigned long bits = strtoul(hex + (n > 8 ? n - 8 : 0), NULL, 16);
+        int set = (bits & (1UL << (SIGUSR2 - 1))) != 0;
+        if(!strcmp(key, "SigCgt") && set) clear |= 1;
+        if(!strcmp(key, "SigPnd") && !set) clear |= 2;
+        if(!strcmp(key, "ShdPnd") && !set) clear |= 4;
+        if(!strcmp(key, "SigBlk") && !set) clear |= 8;
+    }
+    int valid = clear == 15 && !ferror(f);
+    fclose(f);
+    if(!valid) return -1;
+
+    struct stat writer, reader;
+    snprintf(path, sizeof path, "/proc/%d/fd/4", p.pid);
+    if(stat(path, &writer) || !S_ISFIFO(writer.st_mode)) return -1;
+    snprintf(path, sizeof path, "/proc/%d/fd/3", p.pid);
+    int pin = open(path, O_PATH | O_CLOEXEC);
+    if(pin < 0) return -1;
+    int fd = -1;
+    if(!fstat(pin, &reader) && reader.st_dev == writer.st_dev && reader.st_ino == writer.st_ino){
+        snprintf(path, sizeof path, "/proc/self/fd/%d", pin);
+        fd = open(path, mode | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    }
+    close(pin);
+    if(fd < 0) return -1;
+    struct pollfd queue = { .fd = fd, .events = POLLIN };
+    if(poll(&queue, 1, 0) == 0) return fd;
+    close(fd);
+    return -1;
+}
+static int wifi_dhcp_write_byte(int fd, int sig){
+    unsigned char byte = (unsigned char)sig;
+    return write(fd, &byte, 1) == 1;
+}
 static int wifi_dhcp_signal(struct wifi_proc expected, int sig){
     struct wifi_proc current = {0};
-    if(!wifi_current() || !wifi_lease_signal_context(sig) || !wifi_proc_find("udhcpc",&current) || !wifi_proc_eq(expected,current)) return 0;
+    if(!wifi_current() || !wifi_lease_signal_context(sig)) return 0;
+    int fd = wifi_dhcp_pipe_fd(expected, O_RDWR);
+    if(fd >= 0){
+        int ok = 0;
+        if(wifi_proc_find("udhcpc", &current) && wifi_proc_eq(expected, current)){
+            pthread_mutex_lock(&wifi_mu);
+            if(wifi_current()) ok = wifi_dhcp_write_byte(fd, sig);
+            pthread_mutex_unlock(&wifi_mu);
+        }
+        close(fd);
+        return ok;
+    }
+    if(!wifi_proc_find("udhcpc",&current) || !wifi_proc_eq(expected,current)) return 0;
     pthread_mutex_lock(&wifi_mu);
     int ok=wifi_current() && kill(current.pid,sig)==0;
     pthread_mutex_unlock(&wifi_mu);

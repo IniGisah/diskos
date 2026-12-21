@@ -1658,6 +1658,7 @@ static void route_clear_for_source_switch(void){
 static int source_send(int mode){
     int v = fw_os_ver();
     if(v != 209 && v != 228 && v != 240 && v != 257 && v != 273) return -1;
+    if(mode != 0) bt_boot_off_cancel();
     route_loss_invalidate_seek();
     if(v == 273){
         switch(mode){
