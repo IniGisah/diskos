@@ -1510,7 +1510,7 @@ static int bt_info_prop(const char *buf, const char *key, char *out, int cap){
  * result is read and thrown away) and can never change what the UI reports. */
 #define BT_PAIR_MS    20000
 #define BT_TRUST_MS    4000
-#define BT_CONNECT_MS 12000
+#define BT_CONNECT_MS 15000
 #define BT_INFO_MS     1500
 #define BT_JOB_MS      6000
 enum { AT_IDLE, AT_PAIR, AT_TRUST, AT_CONNECT, AT_ROUTE };   /* AT_ROUTE: error naming only */
@@ -1776,7 +1776,7 @@ static void bt_attempt_step(void){
     }
     int left = S[g_at.stage].ms - (int)lv_tick_elaps(g_at.begin);
     if(!g_at.h){                        /* not submitted yet (or no facility slot free): retry until the stage budget ends */
-        char cmd[1024];
+        char cmd[PROC_CMD_MAX];
         if(left <= 0){ bt_attempt_fail(); return; }
         if(screen_current() == SCR_BT && g_list){
             if(g_scan_n > 0){
@@ -1791,15 +1791,16 @@ static void bt_attempt_step(void){
         char dmac[20];
         for(int i = 0; i < 17; i++) dmac[i] = (g_at.mac[i] == ':') ? '_' : g_at.mac[i];
         dmac[17] = 0;
+        int cn;
         if(g_at.stage == AT_PAIR){
-            snprintf(cmd, sizeof cmd,
+            cn = snprintf(cmd, sizeof cmd,
                 "bluetoothctl pair %s >/dev/null 2>&1 || "
                 "dbus-send --system --print-reply --reply-timeout=15000 --dest=org.bluez "
                 "/org/bluez/hci0/dev_%s org.bluez.Device1.Pair >/dev/null 2>&1; "
                 "bluetoothctl info %s 2>/dev/null",
                 g_at.mac, dmac, g_at.mac);
         } else if(g_at.stage == AT_TRUST){
-            snprintf(cmd, sizeof cmd,
+            cn = snprintf(cmd, sizeof cmd,
                 "dbus-send --system --print-reply --reply-timeout=2000 --dest=org.bluez "
                 "/org/bluez/hci0/dev_%s org.freedesktop.DBus.Properties.Set "
                 "string:org.bluez.Device1 string:Trusted variant:boolean:true >/dev/null 2>&1 || "
@@ -1807,18 +1808,24 @@ static void bt_attempt_step(void){
                 "bluetoothctl info %s 2>/dev/null",
                 dmac, g_at.mac, g_at.mac);
         } else {
-            snprintf(cmd, sizeof cmd,
-                "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.bluez "
-                "/org/bluez/hci0/dev_%s org.freedesktop.DBus.Properties.Set "
+            cn = snprintf(cmd, sizeof cmd,
+                "d=/org/bluez/hci0/dev_%s; "
+                "ds='dbus-send --system --print-reply --dest=org.bluez'; "
+                "i=0; while [ $i -lt 4 ] && $ds --reply-timeout=300 /org/bluez/hci0 "
+                "org.freedesktop.DBus.Properties.Get string:org.bluez.Adapter1 string:Discovering "
+                "2>/dev/null | grep -q 'boolean true'; do sleep 0.2; i=$((i+1)); done; "
+                "$ds --reply-timeout=1500 $d org.freedesktop.DBus.Properties.Set "
                 "string:org.bluez.Device1 string:Trusted variant:boolean:true >/dev/null 2>&1; "
-                "dbus-send --system --print-reply --reply-timeout=4500 --dest=org.bluez "
-                "/org/bluez/hci0/dev_%s org.bluez.Device1.Connect >/dev/null 2>&1 || "
-                "dbus-send --system --print-reply --reply-timeout=4500 --dest=org.bluez "
-                "/org/bluez/hci0/dev_%s org.bluez.Device1.ConnectProfile "
+                "$ds --reply-timeout=6500 $d org.bluez.Device1.Connect >/dev/null 2>&1 || "
+                "$ds --reply-timeout=4500 $d org.bluez.Device1.ConnectProfile "
                 "string:0000110b-0000-1000-8000-00805f9b34fb >/dev/null 2>&1 || "
                 "bluetoothctl connect %s >/dev/null 2>&1; "
                 "bluetoothctl info %s 2>/dev/null",
-                dmac, dmac, dmac, g_at.mac, g_at.mac);
+                dmac, g_at.mac, g_at.mac);
+        }
+        if(cn < 0 || cn >= (int)sizeof cmd){
+            bt_attempt_fail();
+            return;
         }
         g_at.h = proc_start(cmd, left, 2048);
         return;
@@ -2657,28 +2664,30 @@ static void scan_timer_cb(lv_timer_t *t){
     scan_kick();
     bt_status_note_sync();
 }
+static void scan_kill_proc(void){
+    FILE *f = fopen("/tmp/.diskos_bt_scan.pid", "r");
+    long pid = 0;
+    if(f){
+        if(fscanf(f, "%ld", &pid) != 1) pid = 0;
+        fclose(f);
+    }
+    unlink("/tmp/.diskos_bt_scan.pid");
+    if(pid > 1) kill(-(pid_t)pid, SIGTERM);
+}
 static void scan_stop_discovery(void){
-    int was_scanning = (g_scan_timer != NULL);
     if(g_scan_timer){ lv_timer_del(g_scan_timer); g_scan_timer = NULL; }
     if(g_scan_live_timer){ lv_timer_del(g_scan_live_timer); g_scan_live_timer = NULL; }
     rescan_spin_set(0);
-    if(was_scanning){
-        bg_system("dbus-send --system --dest=org.bluez /org/bluez/hci0 "
-                  "org.bluez.Adapter1.StopDiscovery >/dev/null 2>&1 &");
-    }
+    scan_kill_proc();
 }
 static void scan_abort(void){
-    int was_scanning = (g_scan_timer != NULL);
     if(g_scan_timer){ lv_timer_del(g_scan_timer); g_scan_timer = NULL; }
     if(g_scan_live_timer){ lv_timer_del(g_scan_live_timer); g_scan_live_timer = NULL; }
     if(g_scanpoll_timer){ lv_timer_del(g_scanpoll_timer); g_scanpoll_timer = NULL; }
     if(g_scanwait_timer){ lv_timer_del(g_scanwait_timer); g_scanwait_timer = NULL; }
     g_scan_pending = 0;
     rescan_spin_set(0);
-    if(was_scanning){
-        bg_system("dbus-send --system --dest=org.bluez /org/bluez/hci0 "
-                  "org.bluez.Adapter1.StopDiscovery >/dev/null 2>&1; bluetoothctl scan off >/dev/null 2>&1 &");
-    }
+    scan_kill_proc();
     pthread_mutex_lock(&g_scan_mu);
     g_scan_gen++; g_scan_running = 0; g_scan_n = 0; g_scan_done = 0;
     pthread_mutex_unlock(&g_scan_mu);
@@ -2686,6 +2695,7 @@ static void scan_abort(void){
 static void start_scan(void){
     if(!bt_on()){ rescan_spin_set(0); list_msg(tr("Bluetooth is off")); bt_status_note_sync(); return; }
     if(g_at.stage != AT_IDLE) return;
+    scan_kill_proc();
     if(g_scan_n > 0){
         scan_render();
         rescan_spin_set(ui_screen_backlight_on() && screen_current() == SCR_BT);
@@ -2694,11 +2704,13 @@ static void start_scan(void){
     }
     /* Prefer BR/EDR transport discovery so dual-mode headphones do not pair over BLE without A2DP;
      * fall back to plain bluetoothctl scan on if stock bluetoothctl lacks `menu scan`. */
-    bg_system("(if printf 'menu scan\\ntransport bredr\\nback\\nquit\\n' | bluetoothctl 2>/dev/null | grep -qiE 'SetDiscoveryFilter|transport'; then "
+    bg_system("echo $$ > /tmp/.diskos_bt_scan.pid; "
+              "if printf 'menu scan\\ntransport bredr\\nback\\nquit\\n' | bluetoothctl 2>/dev/null | grep -qiE 'SetDiscoveryFilter|transport'; then "
               "  (printf 'menu scan\\ntransport bredr\\nback\\nscan on\\n'; sleep 13; printf 'scan off\\nquit\\n') | bluetoothctl >/dev/null 2>&1; "
               "else "
               "  bluetoothctl --timeout 13 scan on >/dev/null 2>&1; "
-              "fi) &");
+              "fi; "
+              "[ \"$(cat /tmp/.diskos_bt_scan.pid 2>/dev/null)\" = \"$$\" ] && rm -f /tmp/.diskos_bt_scan.pid");
     if(g_scan_timer) lv_timer_del(g_scan_timer);
     g_scan_timer = lv_timer_create(scan_timer_cb, 13500, NULL);
     lv_timer_set_repeat_count(g_scan_timer, 1);

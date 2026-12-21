@@ -3,6 +3,7 @@
 """Tests for BlueALSA wrapper, Bluetooth Low Latency Receiving mode, and aptX/aptX-HD codec handling."""
 
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -866,6 +867,38 @@ int main(void){
 
         # AVRCP UI client: no direct system() calls
         self.assertNotRegex(avrcp_txt, r"(?<![A-Za-z0-9_])system\s*\(")
+
+    def test_tx_connect_cmd_fits_procrun_and_scan_cleanup(self):
+        repo_ui = Path(__file__).resolve().parents[1] / "ui"
+        proc_h = (repo_ui / "procrun.h").read_text()
+        proc_c = (repo_ui / "procrun.c").read_text()
+        bt_txt = (repo_ui / "bt.c").read_text()
+
+        m = re.search(r"#define\s+PROC_CMD_MAX\s+(\d+)", proc_h)
+        self.assertIsNotNone(m)
+        proc_cmd_max = int(m.group(1))
+        self.assertGreaterEqual(proc_cmd_max, 1024)
+        self.assertIn("char cmd[PROC_CMD_MAX]", proc_c)
+
+        step_fn = bt_txt.split("static void bt_attempt_step(void){", 1)[1].split("static lv_obj_t *g_rename", 1)[0]
+        self.assertIn("char cmd[PROC_CMD_MAX];", step_fn)
+        self.assertIn("cn >= (int)sizeof cmd", step_fn)
+
+        # Extract C string literals from the AT_CONNECT branch and evaluate formatted length
+        connect_branch = step_fn.split("} else {", 1)[1].split("if(cn < 0", 1)[0]
+        literals = re.findall(r'"((?:[^"\\]|\\.)*)"', connect_branch)
+        self.assertGreater(len(literals), 0)
+        fmt = "".join(literals).replace('\\"', '"').replace("\\'", "'")
+        formatted = fmt % ("AA_BB_CC_DD_EE_FF", "AA:BB:CC:DD:EE:FF", "AA:BB:CC:DD:EE:FF")
+        self.assertLess(len(formatted), proc_cmd_max)
+
+        # Scan teardown terminates the tracked bluetoothctl process group cleanly
+        stop_fn = bt_txt.split("static void scan_stop_discovery(void){", 1)[1].split("static void scan_abort(void){", 1)[0]
+        abort_fn = bt_txt.split("static void scan_abort(void){", 1)[1].split("static void start_scan(void){", 1)[0]
+        self.assertIn("scan_kill_proc();", stop_fn)
+        self.assertNotIn("StopDiscovery", stop_fn)
+        self.assertIn("scan_kill_proc();", abort_fn)
+        self.assertIn("/tmp/.diskos_bt_scan.pid", bt_txt)
 
 
 if __name__ == "__main__":
