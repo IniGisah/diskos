@@ -18,7 +18,7 @@
  * Keep the leader unreaped until group cleanup, including when descendants hold stdout. */
 static struct job {
     unsigned id; int done, consumed, cancel;
-    char cmd[512], *out; int cap, n, fd, started, eof;
+    char cmd[PROC_CMD_MAX], *out; int cap, n, fd, started, eof;
     pid_t pid; int64_t deadline;
 } jobs[PROC_SLOTS];
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;

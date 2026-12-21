@@ -2,6 +2,7 @@
 #ifndef DISKOS_PROCRUN_H
 #define DISKOS_PROCRUN_H
 #define PROC_SLOTS 4
+#define PROC_CMD_MAX 1024
 #define PROC_OUTPUT (1 << 20)
 enum { PROC_COMPLETE=1, PROC_FAILED, PROC_TIMED_OUT, PROC_TRUNCATED, PROC_CANCELLED };
 /* Nonblocking submission: zero means no capacity/invalid request. Handles are single-use.
