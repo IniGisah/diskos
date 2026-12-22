@@ -1,3 +1,5 @@
+#include "motion.h"
+#include "frame_clock.h"
 #include "indic.h"
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
@@ -375,56 +377,96 @@ static void aw_sb_event_cb(lv_event_t *e){
 }
 void albumwall_step(int dir){                            /* discrete: one album (keys / demo) */
     if(g_nalb<=0) return;
+    albumwall_drag_cancel();
     aw_anim_to(roundf(g_posf) + (dir>=0?1.0f:-1.0f), 210);
 }
 /* continuous nudge (rim scroll) + snap-to-nearest (rim release) */
 void albumwall_scroll_rel(float d_alb){ if(g_nalb<=0) return; lv_anim_delete(&g_anim_tag,NULL); g_animating=0; aw_apply_pos(g_posf + d_alb); }
 void albumwall_settle(void){ if(g_nalb<=0) return; aw_anim_to(roundf(g_posf), 200); }
 
-/* ---- finger drag + inertial fling --------------------------------------------------------------- */
-#define AW_PX_PER_ALB 110.0f                             /* horizontal finger travel that advances one album */
-static float    g_drag_base;                             /* g_posf at press */
-static int      g_drag_sx;                               /* press x */
-static float    g_drag_vel;                              /* smoothed velocity, albums/ms (>0 = toward next) */
-static int      g_drag_lastx, g_drag_renderx; static uint32_t g_drag_lastt;
-void albumwall_drag_begin(int px){
-    if(g_nalb<=0) return;
+/* ---- finger drag + inertial fling (shared critically-damped spring) ----------------------------- */
+#define AW_PROJECTION_S 0.220
+#define AW_MAX_THROW 8.0
+
+static motion_t g_swipe_motion;
+static double g_drag_base, g_drag_target, g_drag_shown;
+static int64_t g_drag_last_us;
+static bool g_swipe_pending;
+
+void albumwall_drag_begin(void){
+    if(g_nalb <= 0) return;
     if(g_grid && !lv_obj_has_flag(g_grid, LV_OBJ_FLAG_HIDDEN)) return;
     if(g_lhint) lv_obj_add_flag(g_lhint, LV_OBJ_FLAG_HIDDEN);
-    lv_anim_delete(&g_anim_tag, NULL); g_animating = 0;  /* grab: stop any fling/step in flight */
-    g_drag_on = 1; g_drag_base = g_posf; g_drag_sx = px;
-    g_drag_vel = 0; g_drag_lastx = px; g_drag_renderx = px; g_drag_lastt = lv_tick_get();
+    lv_anim_delete(&g_anim_tag, NULL);
+    g_animating = 0;
+    motion_cancel(&g_swipe_motion);
+    g_swipe_pending = false;
+    g_drag_on = 1;
+    g_drag_base = g_drag_target = g_drag_shown = g_posf * ALBUMWALL_DRAG_PX_PER_ALBUM;
+    g_drag_last_us = frame_clock_now();
 }
-void albumwall_drag(int px){
-    if(!g_drag_on || g_nalb<=0) return;
-    if(px != g_drag_renderx){                            /* only re-render when the finger actually moved */
-        aw_apply_pos(g_drag_base - (float)(px - g_drag_sx)/AW_PX_PER_ALB);  /* finger left => next */
-        g_drag_renderx = px;
-    }
-    uint32_t now = lv_tick_get(), dt = now - g_drag_lastt;
-    if(dt >= 8){                                         /* resample velocity on a stable interval */
-        float v = -(float)(px - g_drag_lastx)/AW_PX_PER_ALB/(float)dt;
-        g_drag_vel = g_drag_vel*0.4f + v*0.6f;
-        g_drag_lastx = px; g_drag_lastt = now;
-    }
+
+void albumwall_drag_offset(double albums){
+    if(!g_drag_on) return;
+    double target = g_drag_base + albums * ALBUMWALL_DRAG_PX_PER_ALBUM;
+    if(target == g_drag_target) return;
+    g_drag_target = target;
+    g_swipe_pending = true;
+    frame_clock_activity();
 }
-void albumwall_drag_cancel(void){ g_drag_on = 0; }
-void albumwall_drag_end(void){                           /* release: throw a few albums, decelerate, snap */
-    if(!g_drag_on || g_nalb<=0){ g_drag_on = 0; return; }
+
+void albumwall_drag_cancel(void){
     g_drag_on = 0;
-    float thr = g_drag_vel * 220.0f;                     /* coast ~220ms of the release velocity */
-    if(thr >  8) thr =  8; else if(thr < -8) thr = -8;   /* cap the throw so a hard flick stays controllable */
-    float target = roundf(g_posf + thr);
-    float dist = target - g_posf; if(dist<0) dist=-dist;
-    uint32_t dur = (uint32_t)(dist*120.0f) + 130; if(dur > 700) dur = 700;
-    aw_anim_to(target, dur);
+    g_swipe_pending = false;
+    motion_cancel(&g_swipe_motion);
+}
+
+void albumwall_drag_end(int64_t time_us, double albums_per_sec){
+    if(!g_drag_on) return;
+    g_drag_on = 0;
+    double pos = g_drag_target / ALBUMWALL_DRAG_PX_PER_ALBUM;
+    double target = round(pos + albums_per_sec * AW_PROJECTION_S);
+    target = LV_CLAMP(ceil(pos - AW_MAX_THROW), target, floor(pos + AW_MAX_THROW));
+    double start = frame_clock_get_fps() >= 60 ? g_drag_shown : g_drag_target;
+    motion_spring_to(&g_swipe_motion, time_us, start, albums_per_sec * ALBUMWALL_DRAG_PX_PER_ALBUM,
+                     target * ALBUMWALL_DRAG_PX_PER_ALBUM, !screen_anim_on());
+    g_swipe_pending = true;
+    frame_clock_activity();
+}
+
+bool albumwall_motion_running(void){
+    return (!g_drag_on && (g_swipe_pending || motion_running(&g_swipe_motion))) ||
+           (g_drag_on && frame_clock_get_fps() >= 60 && fabs(g_drag_target - g_drag_shown) >= 0.5);
+}
+
+int32_t albumwall_motion_position(void){
+    return (int32_t)lround(g_posf * ALBUMWALL_DRAG_PX_PER_ALBUM);
+}
+
+void albumwall_motion_step(int64_t time_us){
+    if(g_drag_on){
+        if(!g_swipe_pending && fabs(g_drag_target - g_drag_shown) < 0.5) return;
+        double pos = frame_clock_smooth_drag(g_drag_shown, g_drag_target, time_us - g_drag_last_us);
+        g_drag_last_us = time_us;
+        g_swipe_pending = false;
+        if(pos == g_drag_shown) return;
+        g_drag_shown = pos;
+        aw_apply_pos(fmod(pos / ALBUMWALL_DRAG_PX_PER_ALBUM, g_nalb));
+        return;
+    }
+    if(!g_swipe_pending && !motion_running(&g_swipe_motion)) return;
+    double pos = motion_step(&g_swipe_motion, time_us);
+    g_swipe_pending = false;
+    if(pos == g_drag_shown) return;
+    g_drag_shown = pos;
+    aw_apply_pos(fmod(pos / ALBUMWALL_DRAG_PX_PER_ALBUM, g_nalb));
 }
 void albumwall_play(void){
     if(g_nalb<=0) return;
     if(ui_get_source_mode() == 4 && !ui_usb_dac_connected()){
         ui_toast("USB DAC not connected"); return;
     }
-    cfg_set_int("work_mode",0); ui_set_workmode(0); if(ui_play_list(3,g_names[g_cur],1)) screen_show(SCR_NOWPLAYING);
+    ui_set_workmode(ui_inorder_mode()); if(ui_play_list(3,g_names[g_cur],1)) screen_show(SCR_NOWPLAYING);
 }
 void albumwall_open(void){ if(g_nalb<=0) return; library_open_album(g_names[g_cur]); screen_show(SCR_LIBRARY); }
 

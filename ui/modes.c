@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "screens.h"
+#include "touch_scroll.h"
 #include "theme.h"
 #include "theme_kit.h"
 #include "modes.h"
@@ -9,6 +10,7 @@
 #include "config.h"
 #include "fwcaps.h"
 #include "i18n.h"
+#include "ui_dialog.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -97,7 +99,7 @@ int modes_local_init(int with_gadget){
     unsigned gen = ipc_generation();
     if(with_gadget && ui_player_settling()) return -1;
     int r = modes_output_route();
-    if(r != OUT_USB && with_gadget && out_send(OUT_SEQ[r].gadget, with_gadget, gen) != 0) return -1;
+    if(r != OUT_USB && with_gadget && !debug_adb_active() && out_send(OUT_SEQ[r].gadget, with_gadget, gen) != 0) return -1;
     int rc = out_send(OUT_SEQ[r].route, with_gadget, gen) != 0 ? -1 : 0;
     if(rc != 0 && with_gadget) return -1;   /* the boot timer retries the whole init next tick */
     /* the play preamble (with_gadget 0) is best effort like the old inline pair: 0657 8 is attempted whatever 0666 returned */
@@ -320,9 +322,32 @@ static void settle_cb(lv_timer_t *t){
     mark_selected_mode(shown_mode(show));
 }
 
+static ui_dialog_t g_usb_app_dlg;
+static void usb_app_dlg_close(void){
+    if(g_usb_app_dlg.scrim){ lv_obj_delete(g_usb_app_dlg.scrim); memset(&g_usb_app_dlg, 0, sizeof g_usb_app_dlg); }
+}
+static void usb_app_cancel_cb(lv_event_t *e){ (void)e; usb_app_dlg_close(); }
+static void usb_app_return_cb(lv_event_t *e){ (void)e; usb_app_dlg_close(); settings_return_to_stock(); }
+
 static void row_cb(lv_event_t *e){
     if(lv_event_get_code(e)!=LV_EVENT_CLICKED) return;
     int m = (int)(uintptr_t)lv_event_get_user_data(e);
+    if(m == 3 && ui_usb_storage_blocked_by_app_mode()){
+        usb_app_dlg_close();
+        ui_dialog_cfg_t cfg = { .width = 292, .margin = 6, .scrim = 1, .actions = 1, .fit_width = 1 };
+        g_usb_app_dlg = ui_dialog_create(lv_layer_top(), &cfg);
+        lv_obj_t *t = ui_dialog_label(&g_usb_app_dlg, tr("USB Storage"));
+        lv_obj_set_style_text_font(t, TF(UI_16), 0);
+        lv_obj_set_style_text_color(t, TC(TEXT_PRIMARY), 0);
+        lv_obj_t *b = ui_dialog_label(&g_usb_app_dlg,
+            "Stock V2.73 keeps the SD folder open while running in App Mode. Return to Stock UI to use USB Storage?");
+        lv_obj_set_style_text_font(b, TF(UI_14), 0);
+        lv_obj_set_style_text_color(b, TC(TEXT_MUTED), 0);
+        ui_dialog_button(&g_usb_app_dlg, tr("Cancel"), THEME_CLR_TEXT_SECONDARY, usb_app_cancel_cb, "modes.usb_app_cancel");
+        ui_dialog_button(&g_usb_app_dlg, "Return to Stock", THEME_CLR_ACCENT_EMPHASIS, usb_app_return_cb, "modes.usb_app_return");
+        ui_dialog_finalize(&g_usb_app_dlg);
+        return;
+    }
     /* Serialise: ignore taps while the previous switch is still applying (the player's gadget
      * state-machine is asynchronous). NB we do NOT early-return on "same mode" - re-issuing must
      * always be allowed so Local works as a recover even if our cached mode is stale. */
@@ -388,7 +413,7 @@ void modes_create(lv_obj_t *root){
     lv_obj_set_style_pad_row(col, 6, 0);
     lv_obj_set_scroll_dir(col, LV_DIR_VER);
     ui_setup_scrollbar(col);
-    lv_obj_add_flag(col, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(col);
 
     for(int i=0;i<N_MODES;i++){
         if(MODES[i].action == SOURCE_AIRPLAY && !receiver_available()) continue;

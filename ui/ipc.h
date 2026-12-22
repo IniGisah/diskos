@@ -31,6 +31,8 @@ void ipc_receiver_metadata(ipc_receiver_meta *out);
 unsigned ipc_transport_seq(void); /* main-thread transport-attempt epoch */
 typedef struct {
     char title[IPC_TITLE_CAPACITY];
+    char filename_title[IPC_TITLE_CAPACITY]; /* display only; title stays unchanged for Last.fm */
+    int title_is_filename;
     char artist[160];
     char album[160];
     char playing_num[24];
@@ -70,14 +72,17 @@ typedef struct {
 } ipc_title_event;
 /* Main-thread handoff: copied evidence; no controller call under the IPC lock. */
 void ipc_get_title_event(ipc_title_event *out);
-/* Compare and publish under one lock. On rejection, replace event with latest evidence. */
+enum { IPC_TITLE_STOCK, IPC_TITLE_TAG, IPC_TITLE_FILENAME };
+/* Compare and publish under one lock. On rejection, replace event with latest evidence.
+ * FILENAME freezes the stock title and supplies a separate scanner-style display name,
+ * only with known plain local-file evidence. TAG never removes an extension. */
 int ipc_publish_title(ipc_title_event *event, const char *title, int freeze);
 
 /* Scanner records successful commits; only the main owner advances the controller. */
 void ipc_note_library_commit(void);
 uint64_t ipc_library_epoch(void);
 static inline const char *ipc_display_title(const track_state_t *st){
-    return st->title;
+    return st->title_is_filename ? st->filename_title : st->title;
 }
 
 #define VOL_MAX 120   /* device MAX_VOL (sysconfig); a714 VV is on this same 0..120 scale */
@@ -141,6 +146,11 @@ void ipc_source_cancel_arm(uint64_t id);
  * publishes that frame's receiver metadata. 0 = refused (cancelled by ipc_source_cancel_arm). */
 uint64_t ipc_observe_arm(unsigned generation);
 unsigned ipc_generation(void);         /* bumps on each /ui reattach (player restart) - v2.40 one-shot re-arm */
+void ipc_set_a2_library(int on);       /* V2.73 a202 JSON library layout; set once before ipc_start() */
+void ipc_set_dlna_local_guard(int on); /* V2.73 0100 obeys DLNA mode; assert 0657 8 first */
+int  ipc_a710_cap(const char *buf, int n);
+int  ipc_player_max_vol(void);         /* last a710 cap this generation, or -1 */
+int  ipc_output_bt(void);              /* 1 = BT mux, 0 = non-BT mux, -1 = unknown this generation */
 int  ipc_tip_event(unsigned *seq);     /* last a60a TIP_INFO_EVENT (0x0212=connect, 0x0213=disconnect) */
 int  ipc_player_ready(void);          /* 1 once /player queue is open and accepting commands */
 void ipc_set_quiet(int q);             /* 1 to suppress user-facing error toast flag (background sync) */

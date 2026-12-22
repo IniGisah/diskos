@@ -148,8 +148,9 @@ int sys_about_collect(const sys_paths_t *pp, const char *diskos_id, sys_about_ro
     int mv = sys_kv(vi, "MAIN_OS_VER", mainv, sizeof mainv) == 0 ? atoi(mainv) : 0;
     int rv = sys_kv(vi, "RECOVERY_OS_VER", recv, sizeof recv) == 0 ? atoi(recv) : 0;
     char fw[16]; sys_fw_label(mv, fw, sizeof fw);
-    if(rv > 0) add_row(rows, &n, max, "Firmware", "%s (recovery %d)", fw, rv);
-    else       add_row(rows, &n, max, "Firmware", "%s", fw);
+    int app_mode = getenv("DISKOS_APP_MODE") != NULL;
+    if(rv > 0) add_row(rows, &n, max, "Firmware", "%s (recovery %d)%s", fw, rv, app_mode ? " (App)" : "");
+    else       add_row(rows, &n, max, "Firmware", "%s%s", fw, app_mode ? " (App)" : "");
     add_row(rows, &n, max, "diskOS", "%s", diskos_id && *diskos_id ? diskos_id : "--");
     add_row(rows, &n, max, "Wi-Fi MAC", "%s", read_small(p->wlan_mac, mac, sizeof mac) == 0 && mac[0] ? mac : "--");
     add_row(rows, &n, max, "Bluetooth MAC", "%s", read_small(p->bt_mac, mac, sizeof mac) == 0 && mac[0] ? mac : "unavailable");

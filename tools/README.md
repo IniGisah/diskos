@@ -23,9 +23,15 @@ first.
 - For screenshots: `python3` with Pillow (`pip install Pillow`)
 
 ## Getting access
-Enable **Debug Mode** on the device (Settings > System). It shows the device IP and a one-time SSH
-password. The password is regenerated on every enable and **does not survive a reboot**, so grab a
-fresh one each session. The scripts read the IP and password from environment variables:
+All four device scripts (`diskos-deploy.sh`, `diskos-shot.sh`, `diskos-touch.sh`, and
+`diskos-ota-push.sh`) support **both ADB (USB) and SSH (Wi-Fi)**:
+
+- **ADB (USB):** pass `--adb` / `-a`, or set `DISKOS_ADB=1` (or `DISKOS_TRANSPORT=adb`). Optionally
+  set `DISKOS_ADB_SERIAL=<serial>` when multiple devices are connected. If `DISKOS_IP` is unset and
+  an ADB device is attached, the scripts **auto-select ADB**.
+- **SSH (Wi-Fi):** pass `--ssh` (or set `DISKOS_TRANSPORT=ssh`), or enable **Debug Mode**
+  (Settings > System) and export the IP and one-time password shown there (the password is
+  regenerated on every enable and does not survive a reboot):
 
 ```sh
 export DISKOS_IP=192.168.x.x       # from Debug Mode
@@ -34,21 +40,28 @@ export DISKOS_PW=xxxxxxxxxx         # from Debug Mode
 
 ## Deploy + hot-reload
 ```sh
-# from the repository root, after producing ui/mq_ui:
+# Over ADB (auto-detected if DISKOS_IP is unset, or force with --adb):
+./tools/diskos-deploy.sh --adb ./ui/mq_ui
+
+# Over SSH:
 DISKOS_IP=... DISKOS_PW=... ./tools/diskos-deploy.sh ./ui/mq_ui
 ```
-It streams the binary to a staging path, verifies the md5, moves it into place, and relaunches it
-detached. See [Device rules](#device-rules-read-before-poking-around) for reboot behavior.
-To make a build permanent, flash it with the installer (`--ui path/to/mq_ui`).
+It stages the binary, verifies the md5, moves it into place, and hot-reloads cleanly. On V2.73
+(`/usr/project/fiio_init.sh`), it feeds the watchdog and restarts `mq_player` so `fiio_init.sh`
+supervises the new `/usr/data/mq_ui` directly instead of respawning `/opt/diskos/mq_ui`; on older
+firmware it uses the zero-gap `setsid` swap. See [Device rules](#device-rules-read-before-poking-around)
+for reboot behavior. To make a build permanent, flash it with the installer (`--ui path/to/mq_ui`).
 
 ## Screenshot
 
 Run these screenshot and touch examples from `tools/`.
 ```sh
-# Raw square 360x360 RGB framebuffer:
-DISKOS_IP=... DISKOS_PW=... ./diskos-shot.sh home.png
+# Over ADB (uses `adb exec-out` to preserve binary framebuffer bytes):
+./diskos-shot.sh --adb home.png
+./diskos-shot.sh --adb --circle home.png
 
-# Circular 360x360 RGBA with transparent corners (matching hardware bezel / docs):
+# Over SSH:
+DISKOS_IP=... DISKOS_PW=... ./diskos-shot.sh home.png
 DISKOS_IP=... DISKOS_PW=... ./diskos-shot.sh --circle home.png
 ```
 The panel is 360x360, 32bpp BGRA, mounted rotated 180 degrees. The script reads the

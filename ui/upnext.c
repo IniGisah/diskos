@@ -2,6 +2,8 @@
 /* Copyright (C) 2026 diskOS contributors */
 #include "indic.h"
 #include "screens.h"
+#include "touch_scroll.h"
+#include "i18n.h"
 #include "theme.h"
 #include "theme_kit.h"
 #include "config.h"
@@ -12,6 +14,7 @@
 #include "cast_ctlw.h"
 #include "airplay_ipc.h"
 #include "audio_stock.h"
+#include <errno.h>
 extern unsigned ui_airplay_attempt(void);
 extern int ui_airplay_queue_view(cw_view *);
 extern int ui_airplay_queue_edit(uint32_t, int, unsigned);
@@ -92,7 +95,7 @@ static void un_update_title(const track_state_t *st){
     const char *text = "";
     if(st->have_track && st->path_seq == g_un_seq && st->pos_id == g_un_pos &&
        !strcmp(st->path, g_un_path) && !strcmp(st->path, g_un_rows[0].path))
-        text = st->title_ready ? (st->title[0] ? st->title : "Untitled") : "";
+        text = st->title_ready ? (ipc_display_title(st)[0] ? ipc_display_title(st) : tr("Untitled")) : "";
     if(strcmp(lv_label_get_text(g_un_title), text)) {
         lv_label_set_text(g_un_title, text);
         lv_obj_t *row = lv_obj_get_parent(g_un_title);
@@ -122,14 +125,14 @@ static void un_edit_open(lv_event_t *e){
     lv_obj_set_pos(title, 65, 75); lv_obj_set_size(title, 230, 40); lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_font(title, TF(USER_16), 0); lv_obj_set_style_text_color(title, TC(TEXT_PRIMARY), 0);
     lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    const char *labels[] = {"Play next", "Remove from Up Next", "Cancel"};
+    static const char *const labels[] = {N_("Play next"), N_("Remove from Up Next"), N_("Cancel")};
     const unsigned operations[] = {APS_QUEUE_MOVE_NEXT, APS_QUEUE_REMOVE, 0};
     for(unsigned k = 0; k < 3; k++){
         lv_obj_t *button = lv_button_create(g_un_edit); lv_obj_remove_style_all(button);
         lv_obj_set_pos(button, 58, 135+(int)k*52); lv_obj_set_size(button, 244, 44);
         lv_obj_set_style_radius(button, 12, 0); lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
         lv_obj_set_style_bg_color(button, TC(SURFACE_RAISED), 0); lv_obj_set_style_bg_color(button, TC(RAISED_PRESSED), LV_STATE_PRESSED);
-        lv_obj_t *label = indic_label_create(button); lv_label_set_text(label, labels[k]); lv_obj_center(label);
+        lv_obj_t *label = indic_label_create(button); lv_label_set_text(label, tr(labels[k])); lv_obj_center(label);
         lv_obj_set_style_text_font(label, TF(UI_14), 0); lv_obj_set_style_text_color(label, TC(TEXT_PRIMARY), 0);
         ui_on(button, un_edit_choose, LV_EVENT_CLICKED, (void *)(uintptr_t)operations[k], "upnext.edit.choose", UI_CORE);
     }
@@ -155,7 +158,9 @@ static void un_row_cb(lv_event_t *e){
     int v = mdb_queue_row_valid(g_un_rows[i].base_id, g_un_rows[i].ord, g_un_rows[i].path);
     if(v < 0){ ui_toast("Queue is busy - try again"); return; }
     if(v == 0){ un_rebuild(); ui_toast("Queue changed"); return; }
-    if(ui_queue_jump(g_un_rows[i].ord) == 0) screen_return_to(SCR_NOWPLAYING);
+    int rc = ui_queue_jump(g_un_rows[i].base_id);
+    if(rc == 0) screen_return_to(SCR_NOWPLAYING);
+    else if(rc == -ERANGE) ui_toast("Couldn't play this track");
 }
 
 static void un_add_row(int i){
@@ -314,6 +319,7 @@ static void un_rebuild(void){
     if(!g_un_list) return;
     un_fill_stop();
     g_un_title = NULL;
+    touch_scroll_model_reset(g_un_list);
     lv_obj_clean(g_un_list);
     lv_obj_scroll_to_y(g_un_list, 0, LV_ANIM_OFF);
     g_un_n = 0; g_un_cur_idx = 0; g_un_more = 0; g_un_path[0] = 0; g_un_pos = 0; g_un_retry = 0; g_un_mode = -1; g_un_cast = 0;
@@ -381,7 +387,7 @@ void upnext_create(lv_obj_t *root){
     lv_obj_set_style_pad_row(g_un_list, 6, 0);
     lv_obj_set_scroll_dir(g_un_list, LV_DIR_VER);
     ui_setup_scrollbar(g_un_list);
-    lv_obj_add_flag(g_un_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_un_list);
 }
 
 /* Called on every SCR_UPNEXT show (screenmgr), so a deep link or a back-navigation also reads the queue fresh. */

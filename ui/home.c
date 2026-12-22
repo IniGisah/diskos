@@ -5,6 +5,7 @@
 #include "i18n.h"
 #include "theme.h"
 #include "theme_kit.h"
+#include "custom_home_bg.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -438,12 +439,41 @@ void home_set_accent(lv_color_t accent)
     if(g_np_capsule) theme_kit()->home_progress(g_np_capsule, g_progress, g_has_track, accent);
 }
 
-/* full-screen blurred backdrop (the 360px gblur'd cover), or NULL to clear -> black */
+/* full-screen blurred backdrop (the 360px gblur'd cover), or NULL to clear -> black.
+ * When V2.73-compatible Custom Home Background is enabled, /usr/data/fiio/system_background.png
+ * takes precedence with its configured dark scrim opacity; when off, themes behave identically. */
 static int g_home_bg_on = 1;     /* 0: the theme keeps its own background behind Home */
-void home_set_backdrop_enabled(int on){ g_home_bg_on = on; if (!on) home_set_backdrop(NULL); }
+static const char *g_home_last_album_src = NULL;
+void home_refresh_custom_bg(void){
+    if (!g_home_bg || !g_home_scrim) return;
+    if (custom_home_bg_enabled() && custom_home_bg_has_image()) {
+        int ov = custom_home_bg_overlay_pct();
+        lv_image_set_src(g_home_bg, HOME_BG_LV_SRC);
+        lv_obj_set_style_bg_opa(g_home_scrim, (lv_opa_t)(ov * 255 / 100), 0);
+        lv_obj_clear_flag(g_home_bg, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(g_home_scrim, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_set_style_bg_opa(g_home_scrim, LV_OPA_50, 0);
+    if (g_home_last_album_src && g_home_bg_on) {
+        lv_image_set_src(g_home_bg, g_home_last_album_src);
+        lv_obj_clear_flag(g_home_bg, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_clear_flag(g_home_scrim, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_home_bg, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(g_home_scrim, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+void home_set_backdrop_enabled(int on){ g_home_bg_on = on; if (!on && !(custom_home_bg_enabled() && custom_home_bg_has_image())) home_set_backdrop(NULL); }
 void home_set_backdrop(const char *src)
 {
+    g_home_last_album_src = src;
     if (!g_home_bg || !g_home_scrim) return;
+    if (custom_home_bg_enabled() && custom_home_bg_has_image()) {
+        home_refresh_custom_bg();
+        return;
+    }
+    lv_obj_set_style_bg_opa(g_home_scrim, LV_OPA_50, 0);
     if (src && g_home_bg_on) {
         lv_image_set_src(g_home_bg, src);
         lv_obj_clear_flag(g_home_bg, LV_OBJ_FLAG_HIDDEN);
@@ -633,6 +663,7 @@ void home_create(lv_obj_t *root)
         theme_kit()->home(&hp);
     }
     lv_async_call(np_fit_async, NULL);   /* after the theme pass has set the final faces */
+    home_refresh_custom_bg();
 }
 
 /* The "something" Home (assets/reference/something/home_dark.png): block-matrix clock with an accent colon, dot-

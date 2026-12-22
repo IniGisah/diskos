@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 /* Verified RE data points (see RE_CATALOGUE / the V228 delta):
  *   V2.09  gain set = tag 0645   (no 0649 handler)
@@ -21,6 +22,8 @@ static const struct { int ver; const char *tag; } GAIN_MAP[] = {
     { 240, "0649" },
     /* V2.57: 0649 (RE-confirmed handler identity), Low/High verified by ear on the owner's Disc 2026-09-29. */
     { 257, "0649" },
+    /* V2.73: 0649 -> player_handle_set_gain (RE-confirmed from V2.73 Table A 0x8849d0). */
+    { 273, "0649" },
 };
 
 static int parse_os_ver(void){
@@ -59,32 +62,38 @@ int fw_os_ver(void){
 
 /* The player generations whose local-init handshake / direct SD mount diskOS drives. Kept as two
  * distinct predicates (not a single >= check) so a future firmware can gain one without the other. */
-int fw_needs_localplayer_init(void){ int v = fw_os_ver(); return v == 240 || v == 257; }
-int fw_needs_direct_sd_mount(void){  int v = fw_os_ver(); return v == 240 || v == 257; }
+int fw_needs_localplayer_init(void){ int v = fw_os_ver(); return v == 240 || v == 257 || v == 273; }
+int fw_needs_direct_sd_mount(void){  int v = fw_os_ver(); return v == 240 || v == 257 || v == 273; }
 
-/* V2.57 uses stock single-control edits; older players retain write-and-select. */
-int fw_custom_peq_writable(void){ int v = fw_os_ver(); return v == 209 || v == 228 || v == 240 || v == 257; }
-int fw_peq_band_edit(void){ return fw_os_ver() == 257; }
+/* V2.57/V2.73 use stock single-control edits; older players retain write-and-select. */
+int fw_custom_peq_writable(void){ int v = fw_os_ver(); return v == 209 || v == 228 || v == 240 || v == 257 || v == 273; }
+int fw_peq_band_edit(void){ int v = fw_os_ver(); return v == 257 || v == 273; }
 
 /* V2.57's player arbitrates the radios at boot: with both Wi-Fi and Bluetooth saved on it keeps Bluetooth, turns
  * Wi-Fi off and saves WIFI_STATUS=0 (P257@0x4ecf94..0x4ed030; absent from V2.40). diskOS waits for startup
  * arbitration before restoring its own saved Wi-Fi intent (wifi.c radio reconciliation). */
-int fw_has_radio_boot_arbitration(void){ return fw_os_ver() == 257; }
-int fw_fav_play_by_love_id(void){ return fw_os_ver() == 257; }
-int fw_power_key_driveable(void){ return fw_os_ver() == 257; }
+int fw_has_radio_boot_arbitration(void){ int v = fw_os_ver(); return v == 257 || v == 273; }
+int fw_fav_play_by_love_id(void){ int v = fw_os_ver(); return v == 257 || v == 273; }
+int fw_power_key_driveable(void){ int v = fw_os_ver(); return v == 257 || v == 273; }
 /* 0648 = set ARTIST_CLASS_TYPE (Artist / Album Artist grouping) on every supported player: resolved tag -> dispatch
  * entry -> handler with tools/fw_tag_handler.py (V2.57 0x4f1ed0, V2.40 0x4e8c68, V2.28 0x4da3bc: all
  * player_handle_set_artist_class_type; V2.09 the same table slot, thunk 0x4127b0, RE_CATALOGUE). Unknown: never. */
-int fw_artist_class_settable(void){ int v = fw_os_ver(); return v == 209 || v == 228 || v == 240 || v == 257; }
-/* 0687 = player_handle_set_folder_jump_song on V2.28 0x4da28c, V2.40 0x4e8a84, V2.57 0x4f1c58 (tools/fw_tag_handler.py).
+int fw_artist_class_settable(void){ int v = fw_os_ver(); return v == 209 || v == 228 || v == 240 || v == 257 || v == 273; }
+/* 0687 = player_handle_set_folder_jump_song on V2.28 0x4da28c, V2.40 0x4e8a84, V2.57 0x4f1c58, V2.73 0x533da8.
  * V2.09's 0687 reaches an unnamed handler that COMMAND_MAP lists as a media getter: never send it there. */
-int fw_folder_jump_settable(void){ int v = fw_os_ver(); return v == 228 || v == 240 || v == 257; }
-/* 064d = player_handle_set_track_display on V2.40 0x4e8b24 and V2.57 0x4f1cf8; no 064d tag on V2.09/V2.28. The player
+int fw_folder_jump_settable(void){ int v = fw_os_ver(); return v == 228 || v == 240 || v == 257 || v == 273; }
+/* 064d = player_handle_set_track_display on V2.40 0x4e8b24, V2.57 0x4f1cf8, V2.73 0x533e48; no 064d tag on V2.09/V2.28. The player
  * only stores it (stock's own UI draws the numbers), so diskOS's Track Numbers works everywhere and sends it here. */
-int fw_track_display_settable(void){ int v = fw_os_ver(); return v == 240 || v == 257; }
+int fw_track_display_settable(void){ int v = fw_os_ver(); return v == 240 || v == 257 || v == 273; }
 /* USB DAC host mode output (DWC2 host OTG + USB_HOST out_dev + SGM41513 5V boost).
- * Supported and verified on V2.40 and V2.57 (0642 5 + 0666 3 + 0657 8). Older versions (V2.09, V2.28) do not support it. */
-int fw_has_usb_audio_out(void){ int v = fw_os_ver(); return v == 240 || v == 257; }
+ * Supported on V2.40, V2.57 and V2.73 (0642 5 + 0666 3 + 0657 8). Older versions (V2.09, V2.28) do not support it. */
+int fw_has_usb_audio_out(void){ int v = fw_os_ver(); return v == 240 || v == 257 || v == 273; }
+
+int fw_has_third_party_apps(void){ return fw_os_ver() == 273; }
+int fw_has_eq_name_sync(void){ return fw_os_ver() == 273; }
+int fw_has_dsd_d2p(void){ return fw_os_ver() == 273; }
+int fw_has_poweroff_charge(void){ return fw_os_ver() == 273; }
+int fw_has_adb(void){ return fw_os_ver() == 273 && access("/usr/bin/adbd", X_OK) == 0; }
 
 const char *fw_gain_tag(void){
     int v = fw_os_ver();
@@ -93,7 +102,7 @@ const char *fw_gain_tag(void){
     return NULL;   /* unverified/unreadable firmware -> caller must not send a gain command */
 }
 
-/* V2.40/V2.57 report source changes to /ui. V2.09/V2.28 use the socket only
+/* V2.40/V2.57/V2.73 report source changes to /ui. V2.09/V2.28 use the socket only
  * (P240 0x4e8078; P209 0x496f0c; P228 0x4d9b10). Backend presence is insufficient. */
-int fw_airplay_receiver(void){ int v = fw_os_ver(); return v == 240 || v == 257; }
-int fw_beam_interlock(void){ return fw_os_ver() == 257; }
+int fw_airplay_receiver(void){ int v = fw_os_ver(); return v == 240 || v == 257 || v == 273; }
+int fw_beam_interlock(void){ int v = fw_os_ver(); return v == 257 || v == 273; }

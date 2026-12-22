@@ -8,6 +8,7 @@
 #include "theme.h"
 #include "theme_kit.h"
 #include "screens.h"
+#include "touch_scroll.h"
 #include "musicdb.h"
 #include "artcache.h"
 #include "ui.h"
@@ -115,6 +116,7 @@ static void books_add_cover(lv_obj_t *row, const book_t *b, int i){
 
 static void books_rebuild_read(void){
     if(!g_list) return;
+    touch_scroll_model_reset(g_list);
     lv_obj_clean(g_list);
     books_covers_cleanup();
     g_cover_gen++;
@@ -197,7 +199,7 @@ void books_create(lv_obj_t *root){
     lv_obj_set_style_pad_row(g_list, 6, 0);
     lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
     ui_setup_scrollbar(g_list);
-    lv_obj_add_flag(g_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_list);
 }
 
 lv_obj_t *books_scroller(void){ return g_list; }
@@ -280,6 +282,7 @@ void chapters_update(const track_state_t *current){
        g_chlist_state == state && shown_chapter == cur &&
        shown_duration == st.duration_ms) return;
     shown_chapter = cur; shown_duration = st.duration_ms;
+    touch_scroll_model_reset(g_chap_list);
     lv_obj_clean(g_chap_list);
     g_chlist_n = 0;
     snprintf(g_chlist_path, sizeof g_chlist_path, "%s", st.path);
@@ -353,7 +356,7 @@ void chapters_create(lv_obj_t *root){
     lv_obj_set_style_pad_row(g_chap_list, 6, 0);
     lv_obj_set_scroll_dir(g_chap_list, LV_DIR_VER);
     ui_setup_scrollbar(g_chap_list);
-    lv_obj_add_flag(g_chap_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_chap_list);
 }
 
 lv_obj_t *chapters_scroller(void){ return g_chap_list; }

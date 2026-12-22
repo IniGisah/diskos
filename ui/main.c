@@ -53,7 +53,11 @@
 #include "fwcaps.h"
 #include "musicdb.h"
 #include "prof.h"
-#include "lvgl/src/drivers/evdev/lv_evdev.h"
+#include "disc_touch.h"
+#include "frame_trace.h"
+#include "frame_clock.h"
+#include "touch_scroll.h"
+#include "motion.h"
 #include "config.h"
 #include "lastfm.h"
 #include "scanner.h"
@@ -210,7 +214,11 @@ static void draw_set_dark(int dark){
     lv_display_t *d = lv_display_get_default();
     if(!d) return;
     g_draw_dark = dark;
+    frame_clock_dark(dark);
     if(dark){
+        touch_scroll_cancel();
+        albumwall_drag_cancel();
+        screen_backdrag_abort();
         saver_dark();   /* a Custom lock-screen image and its overlay are deleted before the panel goes dark */
         custom_picker_dark();   /* an open GIF preview stops decoding and gives back its card lease before the panel goes dark */
         /* Discard pending redraws before disabling the queue, including a saver pop. */
@@ -224,7 +232,7 @@ static void draw_set_dark(int dark){
         lv_obj_invalidate(lv_display_get_layer_bottom(d));
         lv_obj_invalidate(lv_display_get_layer_top(d));
         lv_obj_invalidate(lv_display_get_layer_sys(d));
-        lv_refr_now(d);
+        frame_clock_refresh(true);
         ui_backlight_release(ui_effective_brightness());
     }
 }
@@ -236,10 +244,6 @@ static lv_obj_t   *g_dbgdot = NULL;
 static int         g_dbg = 0;          /* show tap dot (only if /usr/data/touch_dbg) */
 
 #define SWIPE_THRESH_DEFAULT 60
-/* The back-swipe must START on the left side of the 360px screen (and travel
- * rightwards), so a horizontal swipe on the right side never goes back. */
-#define BACK_START_MAX_X 64    /* back-swipe must START near the left edge (iOS-style) so it
-                                * doesn't fight horizontal drift during a vertical list scroll */
 /* On Now Playing the seek ring fills the screen, so a seek can start anywhere.
  * A navigation swipe (back / hub) is told apart from a seek by being a LONG,
  * STRAIGHT, horizontal slide - a seek drag follows the ring's curve, so it is
@@ -646,6 +650,12 @@ int ui_seek_to(long ms){
     fprintf(stderr,"seek %ldms -> %s (rc=%d)\n", ms, f, rc); fflush(stderr);
     return rc;
 }
+int ui_output_seek(long ms, unsigned gen, const track_state_t *st){
+    if(!ui_local_playback_allowed()) return -1;
+    int rc = ipc_seek_if_current(ms, gen, st->playback_token);
+    if(rc == 0) local_seek_sent(st);
+    return rc;
+}
 int ui_apply_eq(int preset){
     /* 0..10 = built-in presets (off..retro, sibilance 1/2); 11..20 = user/custom PEQ slots
      * (User 1 = 11). Cap at 20 so the custom EQ can select its slot. Returns the send rc
@@ -704,8 +714,9 @@ void ui_set_gain(int high){     if(high<0) return; const char *tag=fw_gain_tag()
 static void route_loss_invalidate_seek(void);
 void ui_set_output(int spdif){  if(spdif<0) return; route_loss_invalidate_seek(); modes_output_switch(spdif ? OUT_SPDIF : OUT_INTERNAL); } /* stop -> 0666 route -> 0657 -> resume, see modes.c */
 void ui_set_dac_filter(int idx){ if(idx<0||idx>5) return; char f[16]; snprintf(f,sizeof f,"0653000C%04X",idx); ipc_send_cmd(f); }
-/* ReplayGain / volume-levelling: 0718 (RE-confirmed, on-device-safe 2026-08-24). 0=Off 1=Track 2=Album. */
-void ui_set_replay_gain(int v){ if(v<0||v>2) return; char f[16]; snprintf(f,sizeof f,"0718000C%04X",(unsigned)v); ipc_send_cmd(f); }
+/* ReplayGain / volume-levelling: 0718. diskOS saves 0=Off 1=Track 2=Album; stock V2.40/V2.57/V2.73 mq_player reads
+ * album gain for 1 and track gain for 2 (inverted), so swap 1 and 2 on the wire. */
+void ui_set_replay_gain(int v){ if(v<0||v>2) return; if(v) v = 3 - v; char f[16]; snprintf(f,sizeof f,"0718000C%04X",(unsigned)v); ipc_send_cmd(f); }
 /* more settings decoded 2026-06-30 (RE_CATALOGUE section 5d) - config/mixer commands, applied on
  * live user change only (never blind-sent at boot). */
 void ui_set_gapless(int on){   if(on<0) return; ipc_send_cmd(on ? "0647000C0001" : "0647000C0000"); }
@@ -754,6 +765,52 @@ static void route_uppercase(const char *in, char *out, int cap);
 #ifndef ROUTE_PROC_ROOT
 #define ROUTE_PROC_ROOT "/proc"
 #endif
+/* V2.73 launches third-party apps via `mq_player --app <exe> ...`, which shares comm "mq_player"
+ * but only waits on the app process and never touches audio or /tmp/sdcard. */
+static int proc_is_app_supervisor(const char *proc_root, const char *pid_str){
+    char path[320], buf[256];
+    if(snprintf(path, sizeof path, "%s/%s/cmdline", proc_root, pid_str) >= (int)sizeof path) return 0;
+    FILE *f = fopen(path, "rb");
+    if(!f) return 0;
+    size_t n = fread(buf, 1, sizeof buf - 1, f);
+    fclose(f);
+    if(n == 0) return 0;
+    buf[n] = 0;
+    size_t a0 = strlen(buf);
+    if(a0 + 1 >= n) return 0;
+    return strcmp(buf + a0 + 1, "--app") == 0;
+}
+/* V2.73 fiio_init.sh runs `cd "$app_dir" && exec mq_player --app ...` and mq_player never
+ * calls chdir("/"), pinning /proc/<pid>/cwd on /tmp/sdcard so plain `umount` fails EBUSY. */
+int ui_usb_storage_blocked_by_app_mode(void){
+    if(!getenv("DISKOS_APP_MODE")) return 0;
+    DIR *d = opendir("/proc");
+    if(!d) return 1; /* fail closed in App Mode if /proc is unreadable */
+    struct dirent *e;
+    int blocked = 0;
+    while((e = readdir(d))){
+        if(e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char p[128], comm[64];
+        snprintf(p, sizeof p, "/proc/%s/comm", e->d_name);
+        FILE *f = fopen(p, "r");
+        if(!f) continue;
+        char *got = fgets(comm, sizeof comm, f);
+        fclose(f);
+        if(!got || strcmp(comm, "mq_player\n") != 0) continue;
+        if(!proc_is_app_supervisor("/proc", e->d_name)) continue;
+        snprintf(p, sizeof p, "/proc/%s/cwd", e->d_name);
+        char cwd[256];
+        ssize_t n = readlink(p, cwd, sizeof cwd - 1);
+        if(n < 0){ blocked = 1; break; }
+        cwd[n] = '\0';
+        if(!strcmp(cwd, "/tmp/sdcard") || !strncmp(cwd, "/tmp/sdcard/", 12)){
+            blocked = 1;
+            break;
+        }
+    }
+    closedir(d);
+    return blocked;
+}
 /* /proc start time distinguishes a surviving player from a reused PID. The IPC
  * generation is recorded for diagnosis, but resets when the UI process restarts. */
 static int route_player_identity(long *pid, unsigned long long *start){
@@ -775,6 +832,7 @@ static int route_player_identity(long *pid, unsigned long long *start){
         char *lp = strchr(line, '('), *rp = strrchr(line, ')');
         if(!lp || !rp || rp <= lp || (size_t)(rp-lp-1) != strlen("mq_player") ||
            strncmp(lp+1, "mq_player", rp-lp-1) || rp[1] != ' ') continue;
+        if(proc_is_app_supervisor(ROUTE_PROC_ROOT, ent->d_name)) continue;
         char *save = NULL, *tok = strtok_r(rp+2, " \n", &save);
         if(!tok || tok[0] == 'Z' || tok[0] == 'X') continue;
         for(int field=3; field<22 && tok; field++) tok = strtok_r(NULL, " \n", &save);
@@ -1171,20 +1229,31 @@ static int route_bt(const char *mac, int automatic){
     int send_auto = !automatic ? 0 : conf;
     if(automatic && !send_auto) ipc_set_quiet(1);
     int rrc = 0;
+    int fwv = fw_os_ver();
     if(was_playing && route_send("0201000C0000", send_auto, gen) != 0) rrc = -1;   /* pause; abort route if it can't be sent (don't switch output unpaused) */
-    if(!rrc && route_send("0666000C0006", send_auto, gen) != 0) rrc = -1;     /* stock pre-stop: normalize local output state */
-    if(!rrc && route_send("0642000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* reset network/output mode */
-    if(!rrc && route_send("0657000C0008", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* work-mode 8 (required orchestration, not our work_mode) */
-    if(!rrc && route_send("06c1000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* initialize the player's BT subsystem */
-    /* A partial replacement may overwrite the accepted local output. Retain
-     * its tail, but normalize local again before finishing it on failure. */
-    if(!rrc && loss_accepted) g_route_loss.local_dirty = 1;
-    if(!rrc && route_send("0666000C0002", send_auto, gen) != 0) rrc = -1;     /* out_dev = BT source */
-    if(!rrc){
-        modes_output_reset();                               /* no longer on SPDIF / USB audio */
-        if(atomic_load(&g_source_mode) == 4) g_source_mode = 0;
+    if(fwv == 273){
+        /* V2.73 06d5 0006 atomically switches out_dev=BT + work_mode=LOCALPLAYER. */
+        if(!rrc && loss_accepted) g_route_loss.local_dirty = 1;
+        if(!rrc && route_send("06d5000C0006", send_auto, gen) != 0) rrc = -1;
+        if(!rrc){
+            modes_output_reset();
+            if(atomic_load(&g_source_mode) == 4) g_source_mode = 0;
+        }
+    } else {
+        if(!rrc && route_send("0666000C0006", send_auto, gen) != 0) rrc = -1;     /* stock pre-stop: normalize local output state */
+        if(!rrc && route_send("0642000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* reset network/output mode */
+        if(!rrc && route_send("0657000C0008", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* work-mode 8 (required orchestration, not our work_mode) */
+        if(!rrc && route_send("06c1000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;                       /* initialize the player's BT subsystem */
+        /* A partial replacement may overwrite the accepted local output. Retain
+         * its tail, but normalize local again before finishing it on failure. */
+        if(!rrc && loss_accepted) g_route_loss.local_dirty = 1;
+        if(!rrc && route_send("0666000C0002", send_auto, gen) != 0) rrc = -1;     /* out_dev = BT source */
+        if(!rrc){
+            modes_output_reset();                               /* no longer on SPDIF / USB audio */
+            if(atomic_load(&g_source_mode) == 4) g_source_mode = 0;
+        }
+        if(!rrc && route_send("0657000C0008", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;
     }
-    if(!rrc && route_send("0657000C0008", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;
     /* Inform mq_player of the auto-negotiated codec (06b3) across all firmware versions.
      * When user prefers LDAC but device only supports AAC/SBC, bt_codec_pick falls back cleanly
      * and sets mq_player's sample rate array to 44.1 kHz instead of leaving it in 96 kHz LDAC mode. */
@@ -1254,11 +1323,19 @@ static int route_analog_impl(int force, int resume_playing){
     if(was_playing && route_send("0201000C0000", automatic, gen) != 0) return -1;   /* pause; abort route if it can't be sent (don't switch output unpaused) */
     /* the route commands MUST land; if either fails, keep g_route_mac set + return failure so a
      * retry re-runs - clearing it would falsely say "on analog" and leave the player stuck on BT. */
-    if(!lost || !g_route_loss.accepted || g_route_loss.local_dirty){
-        if(route_send("0666000C0006", automatic, gen) != 0) return -1;  /* out_dev = analog/local DAC */
-        if(lost){ g_route_loss.accepted = 1; g_route_loss.local_dirty = 0; }
+    if(fw_os_ver() == 273){
+        /* V2.73 06d5 0000 atomically executes 0666 + 0642 0 + 0657 8. */
+        if(!lost || !g_route_loss.accepted || g_route_loss.local_dirty){
+            if(route_send("06d5000C0000", automatic, gen) != 0) return -1;
+            if(lost){ g_route_loss.accepted = 1; g_route_loss.local_dirty = 0; }
+        }
+    } else {
+        if(!lost || !g_route_loss.accepted || g_route_loss.local_dirty){
+            if(route_send("0666000C0006", automatic, gen) != 0) return -1;  /* out_dev = analog/local DAC */
+            if(lost){ g_route_loss.accepted = 1; g_route_loss.local_dirty = 0; }
+        }
+        if(route_send("0657000C0008", automatic, gen) != 0) return -1;
     }
-    if(route_send("0657000C0008", automatic, gen) != 0) return -1;
     if(!lost && st.have_track && st.position_ms > 0 && (!automatic || (st.player_confirmed && !st.provisional && st.player_generation == gen))) if(route_seek(st.position_ms, automatic, gen) != 0 && automatic) return -1;
     if(was_playing && resume_playing && route_send("0201000C0000", automatic, gen) != 0 && automatic) return -1;       /* play */
     if(lost || !resume_playing){
@@ -1545,6 +1622,7 @@ static int storage_player_guarded(void){
         FILE *f = fopen(p, "r"); if(!f) continue;
         char *got = fgets(comm, sizeof comm, f); fclose(f);
         if(!got || strcmp(comm, "mq_player\n")) continue;
+        if(proc_is_app_supervisor("/proc", e->d_name)) continue;
         found++;
         snprintf(p, sizeof p, "/proc/%s/environ", e->d_name);
         f = fopen(p, "r"); if(!f){ ok = 0; break; }
@@ -1589,8 +1667,41 @@ static void route_clear_for_source_switch(void){
 }
 static int source_send(int mode){
     int v = fw_os_ver();
-    if(v != 209 && v != 228 && v != 240 && v != 257) return -1;
+    if(v != 209 && v != 228 && v != 240 && v != 257 && v != 273) return -1;
+    if(mode != 0) bt_boot_off_cancel();
     route_loss_invalidate_seek();
+    if(v == 273){
+        switch(mode){
+            case 0:
+                modes_output_reset();
+                return ipc_send_cmd("06d5000C0000");
+            case 1:
+                debug_serial_suspend_for_usb();
+                route_clear_for_source_switch();
+                modes_output_reset();
+                return ipc_send_cmd("06d5000C0001");
+            case 2:
+                if(bt_radio_on() || g_route_mac[0]){
+                    ipc_send_cmd("06c0000C0000");
+                    usleep(120000);
+                }
+                bt_output_suspend_for_rx(g_route_mac);
+                route_clear_for_source_switch();
+                modes_output_reset();
+                if(ipc_send_cmd("0818000C0000") < 0) return -1;
+                return ipc_send_cmd("06d5000C0003");
+            case 3:
+                debug_serial_suspend_for_usb();
+                route_clear_for_source_switch();
+                modes_output_reset();
+                usleep(100000);
+                return ipc_send_cmd("06d5000C0004");
+            case 4:
+                debug_serial_suspend_for_usb();
+                return ipc_send_cmd("06d5000C0002");
+        }
+        return -1;
+    }
     if(mode == 4){
         debug_serial_suspend_for_usb();
         if(ipc_send_cmd("0666000C0003") < 0) return -1;
@@ -1622,6 +1733,7 @@ static int source_send(int mode){
         case 3:
             debug_serial_suspend_for_usb();
             route_clear_for_source_switch();
+            usleep(100000);                              /* let player close decoder handle before umount */
             if(ipc_send_cmd("0642000C0001") < 0) return -1;
             return ipc_send_cmd("0657000C0008");
     }
@@ -1643,7 +1755,7 @@ int ui_set_source_mode(int mode){
     }
     if(mode < 0 || mode > 4) return -1;
     int v = fw_os_ver();
-    if(v != 209 && v != 228 && v != 240 && v != 257){
+    if(v != 209 && v != 228 && v != 240 && v != 257 && v != 273){
         ui_toast("Source switching unavailable on this firmware"); return -1;
     }
     if(ui_source_switch_pending()){ ui_toast("Storage is switching"); return -1; }
@@ -1659,6 +1771,10 @@ int ui_set_source_mode(int mode){
         if(scanner_active()){ ui_toast("Let the library scan finish first"); return -1; }
         if(!storage_player_guarded()){ ui_toast("Storage protection is unavailable"); return -1; }
         if(!storage_media_local()){ ui_toast("SD card is not ready"); return -1; }
+        if(ui_usb_storage_blocked_by_app_mode()){
+            ui_toast("App Mode: Return to Stock UI for USB Storage");
+            return -1;
+        }
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
         ts.tv_nsec += 200000000L; if(ts.tv_nsec >= 1000000000L){ ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
         if(pthread_mutex_timedlock(&g_sd_mode_mu, &ts) != 0){ ui_toast("SD card is busy - try again"); return -1; }
@@ -1670,6 +1786,7 @@ int ui_set_source_mode(int mode){
         sd_io_hold(); atomic_store(&g_sd_writable, 0); g_source_mode = 3;
         g_sd_phase = SD_DRAIN; g_sd_deadline = lv_tick_get() + 20000;
         art_cancel();
+        custom_picker_dark();
         pthread_mutex_unlock(&g_sd_mode_mu);
         modelock_open(3);
         return 0;
@@ -1899,7 +2016,7 @@ static void audio_restore_tick(void){
         case 0: tag = "0812"; managed = v >= 0; v = v ? 0 : 1; break;
         case 1: tag = fw_gain_tag(); managed = v >= 0 && tag != NULL; v = !!v; break;
         case 2: tag = "0653"; managed = v >= 0 && v <= 5; break;
-        case 3: tag = "0718"; managed = v >= 0 && v <= 2; break;
+        case 3: tag = "0718"; managed = v >= 0 && v <= 2; if(managed && v) v = 3 - v; break;   /* Track/Album -> stock 2/1 */
         case 4: tag = "0102"; if(book_session_active()) v = 4; managed = v >= 0 && v <= 4; break;
         case 5: tag = "0684"; managed = v >= 0 && v <= 2; break;
         case 6: tag = "0647"; managed = v >= 0; v = !!v; break;
@@ -1933,7 +2050,7 @@ static void opus_title_tick(void){
     if(!attempted){ worker=otw_create(NULL,NULL); attempted=1; }
     if(!worker){
         if(event.state.player_confirmed && !event.state.title_ready)
-            ipc_publish_title(&event,event.player_title,1);
+            ipc_publish_title(&event,event.player_title,IPC_TITLE_FILENAME);
         return;
     }
     otw_library_commit(worker,ipc_library_epoch());
@@ -1955,7 +2072,8 @@ static void opus_title_tick(void){
         struct timespec now; clock_gettime(CLOCK_MONOTONIC,&now);
         otw_commit commit;
         if(!otw_poll(worker,(uint64_t)now.tv_sec*1000+now.tv_nsec/1000000,&commit)) return;
-        int freeze=commit.result.outcome!=OPUS_TITLE_NOT_APPLICABLE;
+        int freeze=commit.result.outcome==OPUS_TITLE_NOT_APPLICABLE ? IPC_TITLE_STOCK :
+                   commit.result.outcome==OPUS_TITLE_FOUND ? IPC_TITLE_TAG : IPC_TITLE_FILENAME;
         if(ipc_publish_title(&event,commit.result.title,freeze)){
             if(!freeze) active=0;
             return;
@@ -2470,12 +2588,46 @@ int ui_pp_icon_playing(int real_playing){
     }
     return real_playing;
 }
+/* Max Volume limit on local output. Bluetooth uses VOL_MAX when the player confirms BT mux. */
+int ui_maxvol_setting(void){
+    int v = cfg_get_int("max_vol", -1);
+    return v < 10 ? -1 : v > VOL_MAX ? VOL_MAX : v;
+}
+int ui_volume_cap(void){
+    if(g_route_mac[0] && ipc_output_bt() == 1) return VOL_MAX;
+    int v = ui_maxvol_setting();
+    if(v >= 0) return v;
+    static unsigned asked_gen; static uint32_t asked_at; static int asked, tried;
+    unsigned gen = ipc_generation();
+    v = ipc_player_max_vol();
+    int fw = fw_os_ver();
+    /* no 0710 reply on V2.09 / V2.28; V2.73 on: 0710 sends the same a710 byte (P273@0x52f848 = P257@0x4ee45c) */
+    if(fw != 240 && fw != 257 && fw != 273) return v;
+    if((!asked || asked_gen != gen || v < 0) && (!tried || lv_tick_elaps(asked_at) >= 1000)){
+        tried = 1; asked_at = lv_tick_get();
+        if(ipc_send_probe("07100008") == 0){ asked = 1; asked_gen = gen; }
+    }
+    return v;
+}
+int ui_volume_clamp(int vol){
+    if(vol < 0) vol = 0;
+    if(vol > VOL_MAX) vol = VOL_MAX;
+    int cap = ui_volume_cap();
+    if(cap < 0){
+        int fw = fw_os_ver();
+        if(fw != 240 && fw != 257 && fw != 273) return vol;
+        track_state_t st; ipc_get_state(&st);
+        cap = st.volume_seq ? st.volume : 0;
+    }
+    return vol > cap ? cap : vol;
+}
 /* set absolute volume 0..120 via the decoded 0715 command (class-2:
  * 0715 + LEN(000C) + <level 4hex>).  The player maps this through the same
  * cs43131 gain path as the hardware vol keys. */
 int ui_set_volume(int vol){
     if(vol < 0) vol = 0;
     if(vol > VOL_MAX) vol = VOL_MAX;
+    if(ui_get_source_mode() != 2) vol = ui_volume_clamp(vol);
     char f[16]; snprintf(f, sizeof f, "0715000C%04X", vol);
     int rc = ipc_send_cmd(f);
     fprintf(stderr,"set volume %d -> %s (rc=%d)\n", vol, f, rc); fflush(stderr);
@@ -2510,8 +2662,9 @@ static int ui_play_list_ex(int list_type, const char *name, int pos1, int build_
     ui_disarm_book_eoc();      /* explicit navigation disarms any end-of-chapter sleep (so a later path change can only be an auto-rollover) */
     g_book_noadopt_until = lv_tick_get() + 4000;   /* the player may still report the OLD book while this play loads -> don't adopt it */
     if(list_type != 5 && g_book_single_mode){   /* leaving book playback for music -> restore the user's play-mode (a book forced Single) */
-        send_play_mode(cfg_get_int("work_mode", 0));
-        g_book_single_mode = 0;
+        int mode = cfg_get_int("work_mode", -1);
+        if(mode < 0 || mode > 4) mode = 0;
+        if(send_play_mode(mode) == 0) g_book_single_mode = 0;
     }
     if(pos1 < 1) pos1 = 1;
     if(!name) name = "";
@@ -2589,26 +2742,25 @@ int ui_play_playlist(long pid, int pos){
     pos = ppos;
     return ui_play_list(5, "", pos);                        /* seq 0 = reserved slot, now the playlist */
 }
-/* Up Next: play the song at 1-based position ord1 of the CURRENT queue (LIST_SONG_0 ID order - the same index in
- * shuffle, device-verified). A type-0 jump: no rebuild, so the loaded scope stays valid. Refused while a rebuild is
- * pending (the list being jumped in may not be the one on screen). Same local-play preamble rule as ui_play_list. */
-int ui_queue_jump(int ord1){
+/* Up Next: play the song at LIST_SONG_0 ID base_id (1-based) of the CURRENT queue. A type-0 jump: no rebuild, so the
+ * loaded scope stays valid; using ID (not ord) stays accurate when the queue has gaps. */
+int ui_queue_jump(int base_id){
     if(local_start_refuse()) return -1;   /* Cast 14a: before modes_local_init and the 0100 jump. Up Next while casting never gets here (14f: upnext.c posts a JUMP with cw_jump); this stays the guard against local audio on top of the receiver */
     if(modes_output_busy()){ ui_toast("Switching output - try again"); return -1; }
     if(!ui_local_playback_allowed()){ ui_toast("Return to local playback first"); return -1; }
     if(!ipc_player_ready()){ ui_toast("Player is starting up - try again"); return -1; }
     if(g_play_pending){ ui_toast("Queue is updating - try again"); return -1; }
-    if(ord1 < 1 || ord1 > 0xFFFF) return -1;
+    if(base_id < 1 || base_id - 1 > 0xFFFF) return -ERANGE;
     ui_cancel_book_resume();
     ui_disarm_book_eoc();
     if(fw_needs_localplayer_init() && ui_get_source_mode() == 0 && !g_route_mac[0] && !g_playing && !play_recent()){
         modes_local_init(0);   /* 0666 local route (6 internal, 4 SPDIF, 3 + 0642 5 USB audio), then 0657 8 LOCALPLAYER work-mode */
     }
     ui_note_transport_sent();
-    char f[24]; snprintf(f, sizeof f, "0100%04X%04X0000", 16, (ord1 - 1) & 0xFFFF);
+    char f[24]; snprintf(f, sizeof f, "0100%04X%04X0000", 16, (unsigned)(base_id - 1));
     int rc = ipc_send_cmd(f);
     if(rc == 0) play_note_sent();
-    fprintf(stderr, "queue jump pos=%d -> %s (rc=%d)\n", ord1, f, rc); fflush(stderr);
+    fprintf(stderr, "queue jump id=%d -> %s (rc=%d)\n", base_id, f, rc); fflush(stderr);
     return rc;
 }
 /* Play `song_id` through a play plan (musicdb mdb_album_plan): a stock queue (type 3/7) when the plan found one that
@@ -2629,7 +2781,7 @@ int ui_play_plan(mdb_plan_t *plan, int song_id){
         if((ui_get_source_mode() == 0 || ui_get_source_mode() == 4) && !g_route_mac[0]) ipc_send_cmd("0657000C0008");
         return ui_play_list_ex(5, "", pos, -1);
     }
-    if(plan->list_type != 2 && plan->list_type != 3 && plan->list_type != 7){ ui_toast("Couldn't play that list"); return 0; }
+    if(plan->list_type != 2 && plan->list_type != 3 && plan->list_type != 7 && plan->list_type != 8 && plan->list_type != 10){ ui_toast("Couldn't play that list"); return 0; }
     int pos = mdb_plan_pos(plan, song_id);
     if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
     return ui_play_list_ex(plan->list_type, plan->name, pos, -1);
@@ -2666,6 +2818,12 @@ static int on_song_play(int id){
         mdb_plan_t plan; int ok = 0;
         if(mdb_artist_plan(name, &plan)){ ok = ui_play_plan(&plan, id); mdb_plan_free(&plan); }   /* ui_play_plan toasts its own failures */
         else ui_toast("Couldn't play that song");   /* never another scope: next/prev must stay in the group */
+        return ok;
+    }
+    if(lt == 10){                                  /* Genres: exact visible songs (handles multi-genre ';') */
+        mdb_plan_t plan; int ok = 0;
+        if(mdb_genre_plan(name, &plan)){ ok = ui_play_plan(&plan, id); mdb_plan_free(&plan); }
+        else ui_toast("Couldn't play that song");
         return ok;
     }
     int pos = mdb_play_pos(id, lt, name);
@@ -2984,6 +3142,10 @@ static int on_search_play(int id){
     if(pos < 1){ ui_toast("Couldn't find that song"); return 0; }
     return ui_play_list_tap(1, "", pos, id);
 }
+int ui_inorder_mode(void){
+    int m = cfg_get_int("work_mode", 0);
+    return (m < 0 || m > 4 || m == 1) ? 0 : m;
+}
 void ui_set_workmode(int mode){
     if(ui_receiver_in_use()){ ui_toast("Return to Local first"); return; }
     if(cast_on()){ cast_set_mode(mode); return; }   /* Cast 14e2: the Cast cursor only, never a 0102 */
@@ -3125,7 +3287,8 @@ static void app_run(const char *exec){
     } else {
         failed = 1;  /* fork failed */
     }
-    /* reclaim the screen: invalidate everything and force an immediate redraw */
+    /* reclaim the screen: re-sync active fb page, invalidate everything and force an immediate redraw */
+    fbpan_resync();
     lv_obj_invalidate(lv_screen_active());
     lv_refr_now(NULL);
     if(killed)      ui_toast("App force-closed");
@@ -3470,6 +3633,7 @@ static void polls_set_paused(int paused){
         lv_timer_resume(g_t_art);
         lv_timer_resume(g_t_clock);
         lv_timer_resume(g_t_lyr);
+        if(lv_timer_get_paused(g_t_wx)) weather_wake();
         lv_timer_resume(g_t_wx);
         webui_sync_pause(0);
     }
@@ -3557,15 +3721,14 @@ int ui_run_bounded(char *const argv[], int timeout_ms){ return run_bounded(argv,
 #define RIM_COMMIT_TANG 22.0f    /* tangential travel (px) to commit */
 #define RIM_PX_PER_RAD  180.0f   /* ~quarter-turn = one screen on the ~268px list */
 #define RIM_ALB_PER_RAD 1.5f     /* cover flow: albums advanced per radian of rim travel */
-#define RIM_MAX_OVER    34       /* max elastic overscroll (px) past either end before it springs back */
 enum { RIM_IDLE, RIM_CAND, RIM_OWN };
 static int       rim_state = RIM_IDLE;
-static float     rim_last_ang = 0;
+static double    rim_angle = 0, rim_unwrapped = 0, rim_travel = 0;
+static bool      rim_angle_valid = false;
 static int       rim_sx = 0, rim_sy = 0;
-static float     rim_accum = 0;          /* fractional scroll carry, so slow drags don't quantise to 0 */
-static uint32_t  rim_last_ms = 0;
+static motion_track_t rim_history;
 static lv_obj_t *rim_scroller = NULL;
-static int       rim_cover = 0;          /* rim gesture is driving the cover flow (no list scroller) */
+static bool      rim_cover = false;      /* rim gesture is driving the cover flow (no list scroller) */
 static int       s_fast_scroll_active = 0;
 static int       s_fast_scroll_cand = 0;
 static lv_obj_t *s_fast_scroller = NULL;
@@ -3598,119 +3761,812 @@ static lv_obj_t *ui_active_scroller(void){
         default:                 return NULL;
     }
 }
-static float rim_ang(int x, int y){ return atan2f((float)(y-180), (float)(x-180)); }
-static float rim_wrap(float d){ if(d>(float)M_PI) d-=2.0f*(float)M_PI; else if(d<-(float)M_PI) d+=2.0f*(float)M_PI; return d; }
-
-static void rim_press(int x, int y){
-    rim_state = RIM_IDLE; rim_scroller = NULL; rim_cover = 0;
-    int dx=x-180, dy=y-180; float r=sqrtf((float)(dx*dx+dy*dy));
-    if(r < RIM_R_MIN || r > RIM_R_MAX) return;        /* not on the rim band */
-    if(screen_current()==SCR_ALBUMWALL){              /* cover flow: rim drives the flow, not a list */
-        rim_cover=1; rim_sx=x; rim_sy=y; rim_last_ang=rim_ang(x,y);
-        rim_accum=0; rim_last_ms=lv_tick_get(); rim_state=RIM_CAND; return;
+/* Frame trace only: the scrolled content (the list LVGL is scrolling, else the screen's own list). */
+static int32_t trace_content_position(lv_obj_t **obj){
+    if(screen_backdrag_owned() || screen_backdrag_settling()){
+        *obj = screen_backdrag_root();
+        return screen_backdrag_position();
     }
-    lv_obj_t *sc = ui_active_scroller();
-    if(!sc) return;                                   /* screen has no long list */
-    lv_anim_delete(sc, NULL);                         /* cancel any in-flight spring-back so it won't fight the new drag */
-    rim_scroller=sc; rim_sx=x; rim_sy=y; rim_last_ang=rim_ang(x,y);
-    rim_accum=0; rim_last_ms=lv_tick_get(); rim_state=RIM_CAND;
+    if(screen_current() == SCR_ALBUMWALL){
+        *obj = screen_get_root(SCR_ALBUMWALL);
+        return albumwall_motion_position();
+    }
+    lv_obj_t *o = g_touch ? lv_indev_get_scroll_obj(g_touch) : NULL;
+    if(!o) o = touch_scroll_target();
+    if(!o) o = ui_active_scroller();
+    return ftrace_scroll_position(o, obj);
 }
-/* returns 1 once OWNED so the caller skips other gestures */
-static int rim_move(int x, int y){
-    if(rim_state==RIM_IDLE) return 0;
-    int rdx=x-180, rdy=y-180; float r=sqrtf((float)(rdx*rdx+rdy*rdy)); if(r<1) r=1;
-    if(rim_state==RIM_CAND){
-        int dx=x-rim_sx, dy=y-rim_sy;
-        float radial = (dx*rdx + dy*rdy)/r;           /* + = outward/inward along radius */
-        float tang   = fabsf((float)dx*rdy - (float)dy*rdx)/r;  /* perpendicular (around-rim) travel */
-        if(tang < RIM_COMMIT_TANG || tang < fabsf(radial)) return 0;  /* not a rim drag (yet) */
-        if(r < RIM_REL_R_MIN){ rim_state=RIM_IDLE; rim_scroller=NULL; return 0; }  /* wandered off the rim before committing -> let normal handling have it */
-        lv_indev_wait_release(g_touch);               /* LVGL: drop this touch, we own it now */
-        if(rim_scroller && rim_scroller == library_scroller()) library_jump_cancel();  /* no scroll yet, so no SCROLL_BEGIN */
-        if(rim_scroller) lv_obj_scroll_to_y(rim_scroller, lv_obj_get_scroll_y(rim_scroller), LV_ANIM_OFF); /* stop any momentum */
-        rim_state=RIM_OWN; rim_last_ang=rim_ang(x,y); rim_last_ms=lv_tick_get(); rim_accum=0;
-        return 1;
-    }
-    /* OWNED */
-    if(rim_cover){                                      /* cover flow: angular travel -> continuous album scroll */
-        if(screen_current()!=SCR_ALBUMWALL) return 1;   /* screen changed under us: hold, don't scroll */
-        if(r < RIM_REL_R_MIN) return 1;                 /* drifted inward: hold, no scroll this frame */
-        float ang=rim_ang(x,y); float dAng=rim_wrap(ang-rim_last_ang); rim_last_ang=ang; rim_last_ms=lv_tick_get();
-        if(dAng > 1.2f || dAng < -1.2f) return 1;       /* clamp coalesced jumps */
-        albumwall_scroll_rel(dAng * RIM_ALB_PER_RAD);   /* clockwise (dAng>0) = next album */
-        albumwall_scroll_letter_tick();
-        return 1;
-    }
-    if(rim_scroller != ui_active_scroller()) return 1;  /* screen changed under us: hold gesture, don't scroll a stale list */
-    if(r < RIM_REL_R_MIN) return 1;                   /* drifted inward: hold gesture, no scroll this frame */
-    float ang=rim_ang(x,y); float dAng=rim_wrap(ang-rim_last_ang); rim_last_ang=ang;
-    uint32_t now=lv_tick_get(); uint32_t dt=now-rim_last_ms; rim_last_ms=now;
-    if(dAng > 1.2f || dAng < -1.2f) return 1;         /* clamp coalesced jumps (>~70deg/frame = noise) */
-    float omega = dt>0 ? fabsf(dAng)/((float)dt/1000.0f) : 0.0f;
-    float gain  = 1.0f + omega/4.0f; if(gain>6.0f) gain=6.0f;   /* mild acceleration for the 3000-item list */
-    rim_accum += dAng * RIM_PX_PER_RAD * gain;        /* clockwise (dAng>0) = scroll down */
-    int step=(int)rim_accum; rim_accum -= (float)step;
-    if(step){
-        int dy  = -step;
-        int top = lv_obj_get_scroll_top(rim_scroller);     /* room to scroll up (neg = already past top) */
-        int bot = lv_obj_get_scroll_bottom(rim_scroller);  /* room to scroll down (neg = past bottom) */
-        int roomUp = top>0?top:0, roomDn = bot>0?bot:0;
-        int inb = dy;                                      /* in-bounds portion of this step */
-        if(dy>0 && inb >  roomUp) inb =  roomUp;
-        if(dy<0 && inb < -roomDn) inb = -roomDn;
-        if(inb) lv_obj_scroll_by(rim_scroller, 0, inb, LV_ANIM_OFF);
-        int excess = dy - inb;                             /* travel past an edge (same sign as dy) */
-        if(excess){                                        /* elastic rubber-band, damped + capped */
-            int over = excess>0 ? (top<0?-top:0) : (bot<0?-bot:0);  /* overscroll depth this side (>=0) */
-            int remain = RIM_MAX_OVER - over;              /* rubber-band px still available */
-            if(remain > 0){
-                float damp = 1.0f - (float)over/(float)RIM_MAX_OVER;
-                int add = (int)((float)excess * 0.40f * damp);
-                if(add==0) add = excess>0?1:-1;
-                if(add >  remain) add =  remain;           /* never let one big step blow past the cap */
-                if(add < -remain) add = -remain;
-                lv_obj_scroll_by(rim_scroller, 0, add, LV_ANIM_OFF);
-            }
+static double rim_ang(int x, int y){ return atan2(y - 180, x - 180); }
+
+static void rim_cancel(void)
+{
+    rim_state = RIM_IDLE;
+    rim_scroller = NULL;
+    rim_cover = false;
+}
+
+static void rim_press(int x, int y, int64_t time)
+{
+    rim_cancel();
+    double radius = hypot(x - 180, y - 180);
+    if(radius < RIM_R_MIN || radius > RIM_R_MAX) return;
+    rim_cover = screen_current() == SCR_ALBUMWALL;
+    rim_scroller = ui_active_scroller();
+    if(!rim_cover && !rim_scroller) return;
+    rim_sx = x;
+    rim_sy = y;
+    rim_angle = rim_ang(x, y);
+    rim_angle_valid = true;
+    if(!rim_cover) touch_scroll_arm_list(rim_scroller);
+    rim_unwrapped = rim_travel = 0;
+    motion_track_reset(&rim_history);
+    motion_track_add(&rim_history, time, 0, 0);
+    rim_state = RIM_CAND;
+}
+
+static bool rim_move(lv_indev_t *in, lv_point_t point, disc_touch_sample_t sample)
+{
+    if(rim_state == RIM_IDLE) return false;
+    double rx = point.x - 180, ry = point.y - 180;
+    double r = hypot(rx, ry);
+    if(r < RIM_REL_R_MIN){
+        if(rim_state == RIM_CAND){
+            rim_cancel();
+            return false;
         }
+        rim_angle_valid = false;
+        motion_track_reset(&rim_history);
+        return true;
     }
-    if(rim_scroller == library_scroller()) library_scroll_letter_tick();  /* show A-Z position */
-    else if(rim_scroller == folderbrowser_scroller()) folderbrowser_scroll_letter_tick();
-    return 1;
-}
-/* Animate an overscrolled list back to its bound (the "bounce") - the rim path bypasses
- * LVGL's indev release-snap, so we snap it ourselves with an ease-out scroll animation. */
-static void rim_spring_back(lv_obj_t *sc){
-    if(!sc || !lv_obj_is_valid(sc)) return;
-    int top = lv_obj_get_scroll_top(sc);
-    int bot = lv_obj_get_scroll_bottom(sc);
-    int dy = 0;
-    if(top < 0)      dy = top;    /* past the top -> scroll down to remove it */
-    else if(bot < 0) dy = -bot;   /* past the bottom -> scroll up */
-    if(dy) lv_obj_scroll_by(sc, 0, dy, LV_ANIM_ON);
-}
-static int rim_release(void){
-    int owned=(rim_state==RIM_OWN);
-    if(owned && rim_cover)          albumwall_settle();        /* cover flow: snap to the nearest album */
-    else if(owned && rim_scroller)  rim_spring_back(rim_scroller);
-    rim_state=RIM_IDLE; rim_scroller=NULL; rim_cover=0; return owned;
+
+    double angle = rim_ang(point.x, point.y);
+    double step = rim_angle_valid ? remainder(angle - rim_angle, 2 * M_PI) : 0;
+    rim_angle = angle;
+    rim_angle_valid = true;
+    if(rim_state == RIM_OWN && fabs(step) > 1.2){
+        motion_track_reset(&rim_history);
+        motion_track_add(&rim_history, sample.time_us,
+                         rim_unwrapped * RIM_PX_PER_RAD, 0);
+        return true;
+    }
+    rim_unwrapped += step;
+    motion_track_add(&rim_history, sample.time_us, rim_unwrapped * RIM_PX_PER_RAD, 0);
+    if(rim_state == RIM_CAND){
+        double dx = point.x - rim_sx, dy = point.y - rim_sy;
+        double tangent = fabs((-ry * dx + rx * dy) / r);
+        double radial = fabs((rx * dx + ry * dy) / r);
+        if(tangent < RIM_COMMIT_TANG || tangent <= radial) return false;
+        if(rim_cover){
+            lv_indev_wait_release(in);
+            albumwall_drag_begin();
+        } else if(rim_scroller != ui_active_scroller() || !touch_scroll_list_armed(rim_scroller) ||
+                  !touch_scroll_begin(rim_scroller, in)){
+            rim_cancel();
+            return false;
+        }
+        rim_state = RIM_OWN;
+        return true;
+    }
+
+    double speed, unused;
+    motion_track_velocity(&rim_history, &speed, &unused);
+    if(rim_cover){
+        rim_travel += step * RIM_ALB_PER_RAD;
+        albumwall_drag_offset(rim_travel);
+    } else {
+        double gain = LV_MIN(6.0, 1.0 + fabs(speed) / RIM_PX_PER_RAD / 4.0);
+        rim_travel -= step * RIM_PX_PER_RAD * gain;
+        touch_scroll_drag(rim_travel, sample.sequence);
+    }
+    return true;
 }
 
-/* ---- swipe up from the bottom edge for Home; a left-edge Back at any speed (owner 2026-10-22) ----
- * Where either may apply: not on Home (nothing to go back to), Quick Settings or the screensaver (their own swipe
- * rules), and not while the keyboard, a dialog/menu on the top layer, full-screen art, the sleep popover or a launched
- * app owns the touch, or the panel is off. Those keep today's rules exactly. `latched` = the press began on an
- * overlay LVGL owns. */
+static void rim_release(disc_touch_sample_t sample)
+{
+    if(rim_state == RIM_OWN){
+        if(rim_cover){
+            double speed, unused;
+            motion_track_velocity(&rim_history, &speed, &unused);
+            albumwall_drag_end(sample.time_us, speed / RIM_PX_PER_RAD * RIM_ALB_PER_RAD);
+        } else touch_scroll_lift(sample.time_us, 0, !screen_anim_on(), sample.sequence);
+    }
+    rim_cancel();
+}
+
 static int nav_swipe_ok(int scr, int latched, int lit){
     return !latched && lit && scr != SCR_HOME && scr != SCR_QUICK && scr != SCR_SAVER &&
+           scr != SCR_MODELOCK && !modelock_is_active() &&
            !kbinput_active() && !ui_np_fsart_active() && !ui_np_overlay_active() && !g_app_pending &&
            !screen_modal_open();
 }
-/* Home in one step (every screen above it closes, nothing in between is drawn; Library reopens at its top level).
- * A cover-flow drag that the press armed is cancelled first, as a Back does. */
 static void go_home(int cur){
     if(cur == SCR_ALBUMWALL) albumwall_drag_cancel();
     fprintf(stderr,"HOME swipe from screen %d\n", cur); fflush(stderr);
     screen_home();
+}
+static int backdrag_gate(void)
+{
+    return !shutdown_input_blocked() &&
+           nav_swipe_ok(screen_current(), 0, ui_screen_backlight_on());
+}
+enum { BACK_TOUCH_NONE, BACK_TOUCH_DRAG, BACK_TOUCH_RIM, BACK_TOUCH_SUPPRESSED,
+       BACK_TOUCH_LIST, BACK_TOUCH_COVER, BACK_TOUCH_FASTSCROLL, BACK_TOUCH_AWBAR };
+
+static struct {
+    lv_point_t real, held, origin;
+    lv_obj_t *list;
+    motion_track_t history;
+    disc_touch_sample_t sample;
+    uint32_t report_ms, visual_sequence;
+    int screen, owner;
+    bool down, edge, sheet, apps, eligible, native_scroll, cancelled, undecided, control, seek_owned;
+    bool home_start, legacy_press_paired, grid_touch, coast_paused;
+    lv_point_t home_origin;
+    int claim_y;
+    bool blocked, consumed, contact_report, changed, retired;
+} back_touch;
+
+static bool discarding_touch;
+
+static void back_touch_begin_frame(int blocked)
+{
+    if(g_screen_off) ui_volume_cancel_touch(g_touch);
+    back_touch.blocked = blocked;
+    back_touch.retired = false;
+}
+
+static struct {
+    lv_indev_state_t prev_ts;
+    uint32_t last_activity, sms;
+    int sx, sy, lastx, lasty, s_press_scr;
+    int shutdown_input, shutdown_touch, woke, bl_state, player_off;
+    int nav_press_ok, edge_back, cover_tap, fsart_touch, sleep_touch, modal_touch;
+} touch_loop;
+
+static lv_point_t back_touch_point(lv_indev_t *in, lv_point_t p)
+{
+    switch(lv_display_get_rotation(lv_indev_get_display(in))){
+    case LV_DISPLAY_ROTATION_90:  return (lv_point_t){359 - p.y, p.x};
+    case LV_DISPLAY_ROTATION_180: return (lv_point_t){359 - p.x, 359 - p.y};
+    case LV_DISPLAY_ROTATION_270: return (lv_point_t){p.y, 359 - p.x};
+    default:                      return p;
+    }
+}
+
+static bool home_start_ok(lv_indev_t *in, lv_point_t p)
+{
+    if((unsigned)p.x >= 360 || p.y < HOME_SWIPE_Y || p.y >= 360) return false;
+    lv_obj_t *root = lv_display_get_screen_active(lv_indev_get_display(in));
+    if(!root) return false;
+    for(lv_obj_t *o = lv_indev_search_obj(root, &p); o; o = lv_obj_get_parent(o)){
+        if(!lv_obj_has_flag(o, LV_OBJ_FLAG_SCROLLABLE)) continue;
+        lv_dir_t dir = lv_obj_get_scroll_dir(o);
+        if(!(dir & LV_DIR_VER)) continue;
+        if(dir == LV_DIR_VER || lv_obj_get_scroll_top(o) > 0 ||
+           lv_obj_get_scroll_bottom(o) > 0) return false;
+    }
+    return true;
+}
+
+static bool home_swipe_from_origin(int x, int y)
+{
+    if(!back_touch.home_start || !back_touch.legacy_press_paired) return false;
+    int dx = x - back_touch.home_origin.x;
+    int up = back_touch.home_origin.y - y;
+    return up >= g_swipe_thresh && up > 2 * abs(dx);
+}
+
+static bool touch_view_live(void)
+{
+    return !shutdown_input_blocked() && ui_screen_backlight_on() &&
+           screen_current() == back_touch.screen && !kbinput_active() &&
+           (!back_touch.contact_report || back_touch.screen != SCR_LIBRARY ||
+            library_grid_open() == back_touch.grid_touch) &&
+           (!back_touch.contact_report || back_touch.screen != SCR_ALBUMWALL ||
+            albumwall_is_grid_open() == back_touch.grid_touch) &&
+           (!back_touch.contact_report || back_touch.screen != SCR_FOLDER ||
+            folderbrowser_is_grid_open() == back_touch.grid_touch) &&
+           !screen_dialog_open() && !ui_np_fsart_active() &&
+           !ui_np_overlay_active() && !g_app_pending;
+}
+
+static int qsdrag_gate(void)
+{
+    return !back_touch.blocked && touch_view_live() && !screen_modal_open();
+}
+
+static int appsdrag_gate(void)
+{
+    return qsdrag_gate() && !modelock_is_active();
+}
+
+static void touch_motion_cancel(void)
+{
+    touch_scroll_cancel();
+    albumwall_drag_cancel();
+    screen_backdrag_abort();
+    rim_cancel();
+    ui_np_seek_cancel();
+    s_fast_scroll_active = 0;
+    s_fast_scroll_cand = 0;
+    s_fast_scroller = NULL;
+    s_aw_bar_drag = 0;
+    back_touch.visual_sequence = 0;
+}
+
+static void fast_scroll_apply(int py)
+{
+    if(!s_fast_scroller || !lv_obj_is_valid(s_fast_scroller) || s_fast_scroller != ui_active_scroller()){
+        s_fast_scroll_active = 0;
+        s_fast_scroller = NULL;
+        return;
+    }
+    float t_top = 75.0f, t_bot = 285.0f;
+    float norm = ((float)py - t_top) / (t_bot - t_top);
+    if(norm < 0.0f) norm = 0.0f;
+    if(norm > 1.0f) norm = 1.0f;
+    int top = lv_obj_get_scroll_top(s_fast_scroller);
+    int bot = lv_obj_get_scroll_bottom(s_fast_scroller);
+    int total = top + bot;
+    if(total > 0){
+        int target_y = (int)(norm * (float)total);
+        if(target_y < 0) target_y = 0;
+        else if(target_y > total) target_y = total;
+        lv_obj_scroll_to_y(s_fast_scroller, target_y, LV_ANIM_OFF);
+        int cur = screen_current();
+        if(cur == SCR_FOLDER) folderbrowser_scroll_letter_tick();
+        else if(cur == SCR_LIBRARY) library_scroll_letter_tick();
+    }
+}
+
+static void back_touch_arbitrate(lv_indev_t *in, lv_point_t p, bool down)
+{
+    disc_touch_sample_t sample = back_touch.sample;
+    int dx = p.x - back_touch.origin.x, dy = p.y - back_touch.origin.y;
+    bool live = !back_touch.blocked && touch_view_live();
+    uint32_t now = back_touch.report_ms;
+
+    switch(back_touch.owner){
+    case BACK_TOUCH_SUPPRESSED:
+        return;
+    case BACK_TOUCH_DRAG:
+        if(!live || screen_modal_open()) screen_backdrag_abort();
+        else if(down) screen_backdrag_move(p.x, p.y, now, 1);
+        return;
+    case BACK_TOUCH_RIM:
+        if(live) rim_move(in, p, sample);
+        else { touch_motion_cancel(); back_touch.owner = BACK_TOUCH_SUPPRESSED; }
+        return;
+    case BACK_TOUCH_LIST:
+        if(live && touch_scroll_target()) touch_scroll_drag(p.y - back_touch.claim_y, sample.sequence);
+        else { touch_motion_cancel(); back_touch.owner = BACK_TOUCH_SUPPRESSED; }
+        return;
+    case BACK_TOUCH_COVER:
+        if(live) albumwall_drag_offset(-dx / ALBUMWALL_DRAG_PX_PER_ALBUM);
+        else { touch_motion_cancel(); back_touch.owner = BACK_TOUCH_SUPPRESSED; }
+        return;
+    case BACK_TOUCH_FASTSCROLL:
+        if(live) fast_scroll_apply(p.y);
+        else { touch_motion_cancel(); back_touch.owner = BACK_TOUCH_SUPPRESSED; }
+        return;
+    case BACK_TOUCH_AWBAR:
+        if(live) albumwall_scrub_to(((float)p.x - 110.0f) / 140.0f);
+        else { touch_motion_cancel(); back_touch.owner = BACK_TOUCH_SUPPRESSED; }
+        return;
+    default:
+        break;
+    }
+
+    if(lv_indev_get_scroll_obj(in)) back_touch.native_scroll = true;
+    if(!live || !back_touch.eligible || back_touch.native_scroll || back_touch.control){
+        if(back_touch.owner == BACK_TOUCH_NONE && back_touch.undecided && !live){
+            back_touch.owner = BACK_TOUCH_SUPPRESSED;
+            lv_indev_wait_release(in);
+        }
+        screen_backdrag_abort();
+        rim_cancel();
+        if(!live){
+            back_touch.eligible = false;
+            if(back_touch.edge || back_touch.sheet || back_touch.apps || back_touch.list || back_touch.undecided)
+                back_touch.cancelled = true;
+        }
+        return;
+    }
+    if(s_fast_scroll_cand && abs(dy) >= 8 && abs(dy) > abs(dx)){
+        if(s_fast_scroller && lv_obj_is_valid(s_fast_scroller) &&
+           (lv_obj_get_scroll_top(s_fast_scroller) + lv_obj_get_scroll_bottom(s_fast_scroller)) >= 180){
+            screen_backdrag_abort();
+            rim_cancel();
+            s_fast_scroll_active = 1;
+            s_fast_scroll_cand = 0;
+            back_touch.coast_paused = false;
+            lv_indev_wait_release(in);
+            back_touch.owner = BACK_TOUCH_FASTSCROLL;
+            fast_scroll_apply(p.y);
+            return;
+        }
+        s_fast_scroll_cand = 0;
+    }
+    if(back_touch.screen == SCR_ALBUMWALL && !albumwall_is_grid_open() &&
+       back_touch.origin.x >= 90 && back_touch.origin.x <= 270 &&
+       back_touch.origin.y >= 295 && back_touch.origin.y <= 345 &&
+       abs(dx) >= 6 && abs(dx) > abs(dy)){
+        screen_backdrag_abort();
+        rim_cancel();
+        albumwall_drag_cancel();
+        s_aw_bar_drag = 1;
+        lv_indev_wait_release(in);
+        back_touch.owner = BACK_TOUCH_AWBAR;
+        albumwall_scrub_to(((float)p.x - 110.0f) / 140.0f);
+        return;
+    }
+    if(rim_move(in, p, sample)){
+        screen_backdrag_abort();
+        back_touch.home_start = false;
+        back_touch.coast_paused = false;
+        back_touch.owner = BACK_TOUCH_RIM;
+        return;
+    }
+    if((back_touch.edge && backdrag_gate()) ||
+       ((back_touch.sheet || back_touch.apps) && !back_touch.seek_owned && qsdrag_gate())){
+        int claimed = down ? screen_backdrag_move(p.x, p.y, now, 1) : screen_backdrag_claim(p.x, p.y);
+        if(claimed){
+            if(back_touch.coast_paused && screen_backdrag_root() == screen_get_root(SCR_QUICK))
+                touch_scroll_cancel();
+            back_touch.coast_paused = false;
+            rim_cancel();
+            if(back_touch.screen == SCR_ALBUMWALL) albumwall_drag_cancel();
+            if(back_touch.screen == SCR_NOWPLAYING) ui_np_seek_cancel();
+            touch_loop.edge_back = touch_loop.nav_press_ok = 0;
+            lv_indev_wait_release(in);
+            back_touch.owner = BACK_TOUCH_DRAG;
+            return;
+        }
+    }
+
+    if(back_touch.list && !touch_scroll_list_armed(back_touch.list)){
+        lv_indev_wait_release(in);
+        back_touch.owner = BACK_TOUCH_SUPPRESSED;
+        back_touch.home_start = false;
+        screen_backdrag_abort();
+        rim_cancel();
+        return;
+    }
+    if(back_touch.list){
+        if(touch_scroll_can_claim(dx, dy)){
+            screen_backdrag_abort();
+            rim_cancel();
+            back_touch.owner = BACK_TOUCH_LIST;
+            back_touch.coast_paused = false;
+            back_touch.claim_y = p.y;
+            if(!touch_scroll_begin(back_touch.list, in)) back_touch.owner = BACK_TOUCH_SUPPRESSED;
+            return;
+        }
+        if(touch_scroll_hold(dx, dy)){
+            back_touch.undecided = true;
+            lv_indev_wait_release(in);
+        }
+    }
+    if(back_touch.screen == SCR_ALBUMWALL && rim_state == RIM_IDLE && !albumwall_is_grid_open() &&
+       back_touch.origin.x >= BACK_START_MAX_X && abs(dx) >= TOUCH_SCROLL_LIMIT && abs(dx) > abs(dy)){
+        lv_indev_wait_release(in);
+        albumwall_drag_begin();
+        albumwall_drag_offset(-dx / ALBUMWALL_DRAG_PX_PER_ALBUM);
+        back_touch.owner = BACK_TOUCH_COVER;
+    }
+}
+
+static void back_touch_filter(lv_indev_t *in, lv_indev_data_t *data, bool interrupted)
+{
+    bool valid = (unsigned)data->point.x < 360 && (unsigned)data->point.y < 360;
+    lv_point_t previous = back_touch.real;
+    if(valid && !interrupted) back_touch.real = back_touch_point(in, data->point);
+    lv_point_t p = back_touch.real;
+    back_touch.changed = previous.x != p.x || previous.y != p.y;
+    bool down = data->state == LV_INDEV_STATE_PRESSED;
+    bool was_down = back_touch.down;
+    back_touch.down = down;
+    back_touch.contact_report = down || was_down || interrupted;
+    back_touch.sample = disc_touch_sample(in);
+    if(discarding_touch || g_app_pending){
+        lv_indev_wait_release(in);
+        back_touch.owner = BACK_TOUCH_SUPPRESSED;
+        back_touch.consumed = true;
+        back_touch.home_start = false;
+        back_touch.eligible = false;
+        back_touch.list = NULL;
+        data->point = back_touch.held;
+        data->enc_diff = 0;
+        return;
+    }
+    back_touch.report_ms = back_touch.sample.real ? (uint32_t)(back_touch.sample.time_us / 1000) : lv_tick_get();
+
+    if(interrupted){
+        back_touch.home_start = false;
+        if(!screen_backdrag_settling()){
+            touch_motion_cancel();
+            if(back_touch.owner == BACK_TOUCH_DRAG)
+                screen_backdrag_release(p.x, p.y, back_touch.report_ms, 0);
+        }
+        motion_track_reset(&back_touch.history);
+        back_touch.retired = was_down && !down && disc_touch_release_cancelled(in);
+        back_touch.owner = back_touch.retired ? BACK_TOUCH_NONE : BACK_TOUCH_SUPPRESSED;
+        lv_indev_wait_release(in);
+    } else if(down && !was_down){
+        back_touch.retired = false;
+        if(albumwall_motion_running()) albumwall_drag_cancel();
+        touch_scroll_restore_chain();
+        if(back_touch.blocked) lv_indev_wait_release(in);
+        back_touch.screen = screen_current();
+        back_touch.grid_touch = (back_touch.screen == SCR_LIBRARY && library_grid_open()) ||
+                                (back_touch.screen == SCR_ALBUMWALL && (albumwall_is_grid_open() || albumwall_is_az_btn_hit(p.x, p.y))) ||
+                                (back_touch.screen == SCR_FOLDER && folderbrowser_is_grid_open());
+        back_touch.origin = p;
+        lv_point_t origin;
+        back_touch.home_origin = disc_touch_press_origin(in, &origin) ? back_touch_point(in, origin) : p;
+        if(back_touch.screen == SCR_HOME || back_touch.screen == SCR_LIBRARY || back_touch.screen == SCR_LYRICS)
+            back_touch.origin = back_touch.home_origin;
+        back_touch.legacy_press_paired = false;
+        back_touch.edge = back_touch.sheet = back_touch.apps = back_touch.seek_owned = false;
+        back_touch.native_scroll = back_touch.cancelled = back_touch.undecided = false;
+        back_touch.control = screen_on_drag_control(p.x, p.y);
+        back_touch.owner = BACK_TOUCH_NONE;
+        s_fast_scroll_active = 0;
+        s_fast_scroll_cand = 0;
+        s_fast_scroller = NULL;
+        s_aw_bar_drag = 0;
+        bool eligible = valid && !back_touch.blocked && touch_view_live() &&
+                        !ui_volume_hit(p.x, p.y) && back_touch.screen != SCR_SAVER;
+        back_touch.coast_paused = false;
+        if(touch_scroll_target() && !screen_backdrag_settling()){
+            back_touch.coast_paused = eligible && !back_touch.control && back_touch.screen == SCR_LIBRARY &&
+                back_touch.origin.x < BACK_START_MAX_X && backdrag_gate() &&
+                touch_scroll_pause(library_scroller());
+            if(!back_touch.coast_paused){
+                touch_scroll_cancel();
+                lv_obj_update_layout(lv_screen_active());
+                back_touch.control = screen_on_drag_control(p.x, p.y);
+            }
+        }
+        back_touch.eligible = eligible;
+        back_touch.list = eligible && !back_touch.grid_touch ?
+            touch_scroll_candidate(touch_scroll_hit(in, p), &back_touch.control) : NULL;
+        back_touch.home_start = eligible && !back_touch.grid_touch && home_start_ok(in, back_touch.home_origin);
+        motion_track_reset(&back_touch.history);
+        motion_track_add(&back_touch.history, back_touch.sample.time_us, p.x, p.y);
+        if(screen_backdrag_settling()){
+            back_touch.owner = BACK_TOUCH_SUPPRESSED;
+            lv_indev_wait_release(in);
+        } else if(eligible && !back_touch.control){
+            lv_point_t press = back_touch.origin;
+            if(!back_touch.grid_touch && back_touch.screen != SCR_NOWPLAYING){
+                s_fast_scroller = ui_active_scroller();
+                if(s_fast_scroller && press.x >= 310 && press.y >= 60 && press.y <= 320){
+                    if(back_touch.screen == SCR_LIBRARY && !library_fast_scroll_ok())
+                        s_fast_scroller = NULL;
+                    else
+                        s_fast_scroll_cand = 1;
+                }
+            }
+            back_touch.edge = screen_backdrag_press(press.x, press.y, back_touch.report_ms,
+                                                   press.x < BACK_START_MAX_X && backdrag_gate());
+            back_touch.sheet = !back_touch.grid_touch &&
+                screen_qsdrag_arm(press.x, press.y, back_touch.report_ms, qsdrag_gate);
+            back_touch.apps = screen_appsdrag_arm(press.x, press.y, back_touch.report_ms, appsdrag_gate);
+            if(!back_touch.grid_touch) rim_press(p.x, p.y, back_touch.sample.time_us);
+        }
+    } else if(was_down){
+        if((!down && disc_touch_lift_timed_out(in, 700)) || lv_indev_get_scroll_obj(in))
+            back_touch.home_start = false;
+        motion_track_add(&back_touch.history, back_touch.sample.time_us, p.x, p.y);
+        back_touch_arbitrate(in, p, down);
+        if(!down && back_touch.coast_paused){
+            touch_scroll_cancel();
+            back_touch.coast_paused = false;
+        }
+    }
+
+    if(!interrupted && back_touch.changed &&
+       (back_touch.owner == BACK_TOUCH_DRAG || back_touch.owner == BACK_TOUCH_COVER ||
+        (back_touch.owner == BACK_TOUCH_RIM && rim_cover)))
+        back_touch.visual_sequence = back_touch.sample.sequence;
+
+    back_touch.consumed = back_touch.retired || back_touch.owner != BACK_TOUCH_NONE;
+    if(back_touch.consumed || back_touch.undecided){
+        data->point = back_touch.held;
+        data->enc_diff = 0;
+    } else back_touch.held = data->point;
+}
+
+static void touch_legacy_dispatch(void)
+{
+    if(g_touch){
+        lv_indev_state_t ts = lv_indev_get_state(g_touch);
+        lv_point_t p = back_touch.real;
+        int consumed = back_touch.consumed || back_touch.owner != BACK_TOUCH_NONE;
+        if(consumed) touch_loop.prev_ts = LV_INDEV_STATE_RELEASED;
+        if(touch_loop.shutdown_touch){
+            touch_loop.edge_back = 0; touch_loop.nav_press_ok = 0;
+            screen_backdrag_abort();
+            rim_cancel();
+            albumwall_drag_cancel();
+            ui_np_seek_cancel();
+            touch_loop.cover_tap = touch_loop.fsart_touch = touch_loop.sleep_touch = touch_loop.woke = 0;
+            touch_loop.modal_touch = 0;
+            touch_loop.prev_ts = LV_INDEV_STATE_RELEASED;
+            if(!touch_loop.shutdown_input && !back_touch.down) touch_loop.shutdown_touch = 0;
+        } else if(touch_loop.woke){
+            touch_loop.last_activity = lv_tick_get();
+            if(ts == LV_INDEV_STATE_RELEASED) touch_loop.woke = 0;
+        } else if(kbinput_active() && touch_loop.bl_state != 2){
+            touch_loop.edge_back = 0; touch_loop.nav_press_ok = 0;
+            screen_backdrag_abort();
+        } else if(splash_active()){
+            touch_loop.edge_back = 0; touch_loop.nav_press_ok = 0;
+        } else if(consumed){
+            touch_loop.last_activity = lv_tick_get();
+            touch_loop.edge_back = 0;
+            touch_loop.nav_press_ok = 0;
+        } else if(ts==LV_INDEV_STATE_PRESSED && touch_loop.prev_ts==LV_INDEV_STATE_RELEASED){
+            touch_loop.last_activity = lv_tick_get();
+            if(touch_loop.bl_state == 2 || screen_current()==SCR_SAVER){
+                if(touch_loop.bl_state && !touch_loop.player_off){ wake_backlight(ui_effective_brightness()); touch_loop.bl_state = 0; g_screen_off = 0; }
+                if(screen_current()==SCR_SAVER) screen_back();
+                touch_loop.woke = 1;
+            } else {
+                touch_loop.sx=p.x; touch_loop.sy=p.y; touch_loop.lastx=p.x; touch_loop.lasty=p.y; touch_loop.sms=back_touch.report_ms;
+                g_press_sx = g_press_lx = p.x; g_press_sy = g_press_ly = p.y;
+                touch_loop.s_press_scr=screen_current();
+                back_touch.legacy_press_paired = back_touch.screen == touch_loop.s_press_scr;
+                touch_loop.cover_tap = 0;
+                touch_loop.fsart_touch = ui_np_fsart_active();
+                touch_loop.sleep_touch = ui_np_overlay_active();
+                touch_loop.modal_touch = g_touch_modal_press ||
+                              screen_dialog_open() || ui_volume_hit(touch_loop.sx, touch_loop.sy) || back_touch.grid_touch;
+                if(!touch_loop.fsart_touch && !touch_loop.sleep_touch && !touch_loop.modal_touch &&
+                   screen_current()==SCR_NOWPLAYING){
+                    if(ui_np_cover_hit(touch_loop.sx, touch_loop.sy)) touch_loop.cover_tap = 1;
+                    else ui_np_seek_press(touch_loop.sx, touch_loop.sy);
+                }
+                if(touch_loop.s_press_scr == SCR_HOME || touch_loop.s_press_scr == SCR_LIBRARY ||
+                   touch_loop.s_press_scr == SCR_LYRICS){
+                    touch_loop.sx = back_touch.origin.x;
+                    touch_loop.sy = back_touch.origin.y;
+                }
+                touch_loop.nav_press_ok = nav_swipe_ok(touch_loop.s_press_scr, touch_loop.fsart_touch || touch_loop.sleep_touch || touch_loop.modal_touch, touch_loop.bl_state != 2);
+                touch_loop.edge_back = touch_loop.nav_press_ok && touch_loop.sx < BACK_START_MAX_X && !screen_on_drag_control(touch_loop.sx, touch_loop.sy);
+                fprintf(stderr,"TAP x=%d y=%d\n",touch_loop.sx,touch_loop.sy); fflush(stderr);
+                if(g_dbg && g_dbgdot){
+                    lv_obj_set_pos(g_dbgdot, touch_loop.sx-13, touch_loop.sy-13);
+                    lv_obj_clear_flag(g_dbgdot, LV_OBJ_FLAG_HIDDEN);
+                }
+            }
+        } else if(ts==LV_INDEV_STATE_PRESSED){
+            touch_loop.last_activity = lv_tick_get();
+            touch_loop.lastx=p.x; touch_loop.lasty=p.y; g_press_lx=p.x; g_press_ly=p.y;
+            if(!touch_loop.modal_touch && screen_dialog_open()){
+                touch_loop.modal_touch = 1;
+                rim_cancel(); albumwall_drag_cancel(); ui_np_seek_cancel();
+            }
+            if(!touch_loop.modal_touch){
+                if(screen_current()==SCR_NOWPLAYING && !ui_np_fsart_active() && !touch_loop.sleep_touch &&
+                   ui_np_seek_move(p.x, p.y)) back_touch.seek_owned = true;
+            }
+            if(back_touch.cancelled || screen_current() != touch_loop.s_press_scr ||
+               !nav_swipe_ok(screen_current(), touch_loop.fsart_touch || touch_loop.sleep_touch || touch_loop.modal_touch, touch_loop.bl_state != 2))
+                touch_loop.nav_press_ok = 0;
+            if(!touch_loop.nav_press_ok || back_touch.native_scroll ||
+               (lv_indev_get_scroll_obj(g_touch) && lv_indev_get_scroll_dir(g_touch) == LV_DIR_VER))
+                touch_loop.edge_back = 0;
+        } else if(ts==LV_INDEV_STATE_RELEASED && touch_loop.prev_ts==LV_INDEV_STATE_PRESSED){
+            if(!touch_loop.modal_touch && screen_dialog_open()){
+                touch_loop.modal_touch = 1;
+                rim_cancel();
+                albumwall_drag_cancel();
+                ui_np_seek_cancel();
+            }
+            if(p.x >= 0 && p.x < 360 && p.y >= 0 && p.y < 360){
+                touch_loop.lastx = p.x; touch_loop.lasty = p.y; g_press_lx = p.x; g_press_ly = p.y;
+            }
+            int dx=touch_loop.lastx-touch_loop.sx, dy=touch_loop.lasty-touch_loop.sy;
+            int adx=dx<0?-dx:dx, ady=dy<0?-dy:dy;
+            uint32_t dt=back_touch.report_ms - touch_loop.sms;
+            int cur=screen_current();
+            int cover_tap_gesture = touch_loop.cover_tap && adx < 20 && ady < 20;
+            int lvgl_owned = touch_loop.fsart_touch || cover_tap_gesture || touch_loop.sleep_touch || touch_loop.modal_touch;
+            int seek_consumed = 0;
+            if(!lvgl_owned && cur==SCR_NOWPLAYING && !ui_np_fsart_active()){
+                ui_np_seek_move(touch_loop.lastx, touch_loop.lasty);
+                seek_consumed = ui_np_seek_release(touch_loop.lastx, touch_loop.lasty);
+            }
+            int vert = ady > adx*2, horiz = adx > ady*2;
+            if(lvgl_owned || ui_np_fsart_active()){
+                /* swallow - LVGL handled (or will handle) the open/close */
+            } else if(cur == SCR_MODELOCK || touch_loop.s_press_scr == SCR_MODELOCK){
+                if((touch_loop.sy < 140 && dy > 20 && ady > (adx / 2)) || (touch_loop.sy < 80 && dy > 15)){
+                    screen_show(SCR_QUICK);
+                    quicksettings_refresh(ui_view_playing());
+                } else if(touch_loop.sx < 120 && dx > 25 && adx > ady){
+                    modelock_prompt_exit();
+                }
+            } else if(!seek_consumed && !back_touch.cancelled && !screen_modal_open()){
+                int slow = touch_loop.edge_back && cur == touch_loop.s_press_scr && nav_swipe_ok(cur, 0, touch_loop.bl_state != 2);
+                int back_swipe = horiz && dx >= g_swipe_thresh && (dt < 700 || slow) && touch_loop.sx < BACK_START_MAX_X;
+                bool grid_open = cur == SCR_LIBRARY && library_grid_open();
+                bool qs_release_ok = back_touch.legacy_press_paired && cur == touch_loop.s_press_scr &&
+                                     !back_touch.control && !back_touch.native_scroll && !back_touch.seek_owned;
+                if(qs_release_ok && !back_touch.grid_touch &&
+                   cur==SCR_QUICK && vert && dy<0 && ady>=g_swipe_thresh && dt<700){
+                    screen_back();
+                } else if(qs_release_ok && (!back_touch.grid_touch || grid_open) &&
+                          cur!=SCR_QUICK && cur!=SCR_SAVER && touch_loop.sy<40 &&
+                          vert && dy>0 && dy>=g_swipe_thresh && dt<700){
+                    screen_show(SCR_QUICK);
+                    quicksettings_refresh(ui_view_playing());
+                } else if(back_touch.grid_touch || grid_open){
+                    if(back_touch.grid_touch && grid_open && touch_loop.s_press_scr == cur && back_swipe)
+                        library_back();
+                } else if(home_swipe_from_origin(touch_loop.lastx, touch_loop.lasty) && dt<700 &&
+                          touch_loop.nav_press_ok && cur==touch_loop.s_press_scr && nav_swipe_ok(cur, 0, touch_loop.bl_state != 2)){
+                    go_home(cur);
+                } else if(back_touch.native_scroll){
+                    /* The native scroll keeps the release. */
+                } else if(cur==SCR_NOWPLAYING){
+                    if(adx >= NP_NAV_DIST && adx > ady*NP_NAV_STRAIGHT && (dt<900 || (slow && dx>0))){
+                        if(dx < 0) screen_show(SCR_NPHUB);
+                        else       screen_back();
+                    }
+                } else if(cur==SCR_HOME && qs_release_ok && appsdrag_gate() && !back_touch.apps &&
+                          horiz && dx<0 && adx>=g_swipe_thresh && dt<700){
+                    screen_apps_open();
+                } else if(cur==SCR_ALBUMWALL && touch_loop.s_press_scr==SCR_ALBUMWALL && !albumwall_is_grid_open()){
+                    if(touch_loop.sx < BACK_START_MAX_X && horiz && dx>0 && adx>=g_swipe_thresh && (dt<700 || slow)){
+                        albumwall_drag_cancel();
+                        screen_back();
+                    } else if(adx<18 && ady<18 && touch_loop.sx>=100 && touch_loop.sx<=260 && touch_loop.sy>=76 && touch_loop.sy<=214 && dt<900){
+                        albumwall_drag_cancel();
+                        if(dt >= 500) albumwall_play();
+                        else          albumwall_open();
+                    }
+                } else if(back_swipe){
+                    fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",touch_loop.sx,dx,dy,dt); fflush(stderr);
+                    if(cur==SCR_LIBRARY && library_back()){}
+                    else if(cur==SCR_FOLDER && folderbrowser_back()){}
+                    else screen_back();
+                }
+            }
+            touch_loop.edge_back = 0; touch_loop.nav_press_ok = 0;
+        }
+        if(!touch_loop.shutdown_touch && !consumed) touch_loop.prev_ts = ts;
+    }
+}
+
+static void touch_report_finished(void)
+{
+    if(discarding_touch || g_app_pending){
+        touch_loop.prev_ts = LV_INDEV_STATE_RELEASED;
+        touch_loop.edge_back = touch_loop.nav_press_ok = 0;
+        if(!back_touch.down){
+            back_touch.owner = BACK_TOUCH_NONE;
+            back_touch.consumed = false;
+            back_touch.grid_touch = false;
+            touch_scroll_restore_chain();
+        }
+        g_touch_modal_press = 0;
+        return;
+    }
+    if(!back_touch.contact_report) return;
+    if(!back_touch.down){
+        disc_touch_sample_t sample = back_touch.sample;
+        double vx, vy;
+        motion_track_velocity(&back_touch.history, &vx, &vy);
+        switch(back_touch.retired ? BACK_TOUCH_SUPPRESSED : back_touch.owner){
+        case BACK_TOUCH_DRAG:
+            screen_backdrag_release(back_touch.real.x, back_touch.real.y, back_touch.report_ms, 0);
+            break;
+        case BACK_TOUCH_RIM:
+            rim_release(sample);
+            break;
+        case BACK_TOUCH_LIST:
+            touch_scroll_lift(sample.time_us, vy, !screen_anim_on(), sample.sequence);
+            break;
+        case BACK_TOUCH_COVER:
+            albumwall_drag_end(sample.time_us, -vx / ALBUMWALL_DRAG_PX_PER_ALBUM);
+            break;
+        case BACK_TOUCH_FASTSCROLL:
+            if(s_fast_scroller && lv_obj_is_valid(s_fast_scroller)){
+                s_fast_scroll_active = 0;
+                lv_obj_send_event(s_fast_scroller, LV_EVENT_SCROLL, NULL);
+            }
+            s_fast_scroll_active = 0;
+            s_fast_scroll_cand = 0;
+            s_fast_scroller = NULL;
+            break;
+        case BACK_TOUCH_AWBAR:
+            albumwall_settle();
+            s_aw_bar_drag = 0;
+            break;
+        case BACK_TOUCH_NONE:
+            screen_backdrag_abort();
+            rim_cancel();
+            s_fast_scroll_cand = 0;
+            s_fast_scroller = NULL;
+            break;
+        case BACK_TOUCH_SUPPRESSED:
+            s_fast_scroll_active = 0;
+            s_fast_scroll_cand = 0;
+            s_fast_scroller = NULL;
+            s_aw_bar_drag = 0;
+            break;
+        }
+        touch_scroll_restore_chain();
+    }
+    if(back_touch.screen == SCR_EQ){
+        if(back_touch.down && lv_indev_get_scroll_obj(g_touch)){
+            back_touch.native_scroll = true;
+            if(back_touch.changed) frame_clock_activity();
+        } else if(!back_touch.down && back_touch.native_scroll){
+            frame_clock_native_drag_released();
+        }
+    }
+    touch_legacy_dispatch();
+    g_touch_modal_press = 0;
+    if(!back_touch.down){
+        back_touch.owner = BACK_TOUCH_NONE;
+        back_touch.consumed = false;
+        back_touch.grid_touch = false;
+        back_touch.contact_report = false;
+        back_touch.list = NULL;
+    }
+}
+
+static void touch_discard_contacts(void)
+{
+    discarding_touch = true;
+    if(disc_touch_live(g_touch)){
+        if(back_touch.down){
+            lv_indev_wait_release(g_touch);
+            back_touch.owner = BACK_TOUCH_SUPPRESSED;
+            back_touch.consumed = true;
+        }
+        do {
+            disc_touch_begin_frame(g_touch);
+            disc_touch_read(g_touch);
+        } while(disc_touch_deferred_fd(g_touch) >= 0);
+    }
+    discarding_touch = false;
+}
+
+static void touch_motion_frame(int64_t now)
+{
+    lv_obj_t *list = touch_scroll_target();
+    bool rim_library = back_touch.owner == BACK_TOUCH_RIM && list && list == library_scroller();
+    int32_t previous_y = rim_library ? lv_obj_get_scroll_y(list) : 0;
+    touch_scroll_step(now);
+    if(rim_library && touch_scroll_target() == list && lv_obj_get_scroll_y(list) != previous_y)
+        library_scroll_letter_tick();
+    uint32_t sequence = back_touch.visual_sequence;
+    lv_obj_t *before = NULL;
+    int32_t position_before = sequence ? trace_content_position(&before) : INT32_MIN;
+    albumwall_motion_step(now);
+    bool was_settling = screen_backdrag_settling();
+    screen_backdrag_frame();
+    if(was_settling && !screen_backdrag_settling())
+        touch_discard_contacts();
+    if(sequence){
+        lv_obj_t *after;
+        int32_t position_after = trace_content_position(&after);
+        if(after && before == after && position_before != position_after)
+            ftrace_motion_applied(after, position_after, sequence);
+        back_touch.visual_sequence = 0;
+    }
+}
+
+static void touch_filter(lv_indev_t *in, lv_indev_data_t *data, bool interrupted)
+{
+    if(interrupted || g_screen_off || discarding_touch || g_app_pending)
+        ui_volume_cancel_touch(in);
+    back_touch_filter(in, data, interrupted);
 }
 
 /* Last.fm: every 1s, feed the current play-state to the watcher (now-playing + scrobble
@@ -3948,15 +4804,23 @@ static void *coldplug_thread(void *arg){
                     }
                     coldplug_log("SD direct-mounted (V2.40 exfat)"); pthread_mutex_unlock(&g_sd_mode_mu); return NULL;
                 }
-                else if(sd_cold_mount_allowed() && mount("/dev/mmcblk0p1", "/tmp/sdcard", "vfat", 0, NULL) == 0){
-                    if(sd_exported_to_host()){
-                        if(umount("/tmp/sdcard") != 0 && umount2("/tmp/sdcard", MNT_DETACH) != 0)
-                            coldplug_log("WARNING: post-mount export + unmount BOTH failed (card busy) - possible transient dual-access");
-                        else
-                            coldplug_log("post-mount export detected -> unmounted, host owns card (one-shot gives up)");
-                        pthread_mutex_unlock(&g_sd_mode_mu); return NULL;
+                else if(sd_cold_mount_allowed()){
+                    const char *mount_message = "SD direct-mounted (vfat, iocharset=utf8)";
+                    int mounted = mount("/dev/mmcblk0p1", "/tmp/sdcard", "vfat", 0, "iocharset=utf8") == 0;
+                    if(!mounted && errno == EINVAL){
+                        mounted = mount("/dev/mmcblk0p1", "/tmp/sdcard", "vfat", 0, NULL) == 0;
+                        mount_message = "SD direct-mounted (vfat, default charset after iocharset=utf8 returned EINVAL)";
                     }
-                    coldplug_log("SD direct-mounted (V2.40 vfat)"); pthread_mutex_unlock(&g_sd_mode_mu); return NULL;
+                    if(mounted){
+                        if(sd_exported_to_host()){
+                            if(umount("/tmp/sdcard") != 0 && umount2("/tmp/sdcard", MNT_DETACH) != 0)
+                                coldplug_log("WARNING: post-mount export + unmount BOTH failed (card busy) - possible transient dual-access");
+                            else
+                                coldplug_log("post-mount export detected -> unmounted, host owns card (one-shot gives up)");
+                            pthread_mutex_unlock(&g_sd_mode_mu); return NULL;
+                        }
+                        coldplug_log(mount_message); pthread_mutex_unlock(&g_sd_mode_mu); return NULL;
+                    }
                 }
                 if(!sd_cold_mount_allowed()){      /* window elapsed / card exported -> give up (one-shot) */
                     pthread_mutex_unlock(&g_sd_mode_mu);
@@ -5064,7 +5928,7 @@ static int sender_keys(void){
     attempt = current; last_source = source;
     if(g_key_fd < 0 && (!tried || (int32_t)(lv_tick_get() - retry_at) >= 0)){
         tried = 1; retry_at = lv_tick_get() + 5000u;
-        if(fw_os_ver() == 257){
+        if(fw_os_ver() == 257 || fw_os_ver() == 273){
             for(int i = 0; i < 8 && g_key_fd < 0; i++){
                 char path[80], name[32]; snprintf(path, sizeof path, "/sys/class/input/event%d/device/name", i);
                 FILE *f = fopen(path, "r"); if(!f) continue;
@@ -5305,7 +6169,7 @@ int main(int argc, char **argv){
      * FAILURE POLICY matches S96/S97/the boot hook: only a positive "diskos" record runs diskOS; missing,
      * unreadable, non-regular or malformed means stock. The read is non-blocking and tmpfs-only, and the
      * 45s boot watchdog above is already armed if anything here stalls. */
-    {
+    if(!getenv("DISKOS_APP_MODE")){
         /* Diagnostic, gated behind /usr/data/volup_dbg so a release image logs nothing by default. */
         FILE *bl = (access("/usr/data/volup_dbg", F_OK) == 0) ? fopen("/usr/data/volup_boot.log", "a") : NULL;
         if(bl){
@@ -5448,6 +6312,9 @@ int main(int argc, char **argv){
     /* auto-scan + prewarm now start from sd_features_gate_cb, once the launcher verdict is known */
     /* Try to connect now; if the player's /ui queue isn't up yet (cold boot),
      * keep retrying in the background so the UI still comes up immediately. */
+    /* V2.73 builds a202 with a JSON library and obeys DLNA mode on 0100 (see ipc.c). */
+    ipc_set_a2_library(fw_os_ver() == 273);
+    ipc_set_dlna_local_guard(fw_os_ver() == 273);
     if(ipc_start()!=0){
         fprintf(stderr,"ipc not ready, retrying in background\n"); fflush(stderr);
         lv_timer_create(ipc_connect_retry_cb, 1000, NULL);
@@ -5472,20 +6339,17 @@ int main(int argc, char **argv){
      * /usr/data/touch_on marker, so opt-in gating meant a stock image booted untouchable.
      * /usr/data/touch_off is the recovery override (e.g. a wedged panel). */
     if(access("/usr/data/touch_off", 0)!=0){
-        g_touch = lv_evdev_create(LV_INDEV_TYPE_POINTER, "/dev/input/event1");
+        g_touch = disc_touch_create("/dev/input/event1");
         /* 2nd RAW fd on the same evdev (evdev fans events out to every open fd) - drained each loop
          * purely to detect ANY touch for the screen-off wake, immune to LVGL's tap-coalescing. */
         g_touch_raw = open("/dev/input/event1", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if(g_touch){
             /* panel mounted 180deg, fb does reverse-copy -> invert both axes (or the stored Screen rotation's inverse) */
             fbpan_bind_touch(g_touch);
+            disc_touch_set_filter(g_touch, touch_filter);
+            disc_touch_stream(g_touch, touch_report_finished);
             if(g_touch_raw>=0)lv_indev_set_mode(g_touch,LV_INDEV_MODE_EVENT);
-            /* cst816t is noisy on a small round panel: require more travel before a
-             * press becomes a scroll, so deliberate taps aren't eaten as scrolls
-             * (default scroll_limit=10). NB: scroll_throw is a slowdown-%, left at its
-             * default - coast feel is a user-testing call, not safe to guess blind. */
-            lv_indev_set_scroll_limit(g_touch, 18);
-            lv_indev_set_scroll_throw(g_touch, 10);
+            lv_indev_set_scroll_limit(g_touch, TOUCH_SCROLL_LIMIT);
             lv_indev_add_event_cb(g_touch, touch_modal_press_cb,
                                  LV_EVENT_PRESSED, NULL);
             g_dbg = (access("/usr/data/touch_dbg", 0)==0);
@@ -5493,6 +6357,12 @@ int main(int argc, char **argv){
             fprintf(stderr,"touch ENABLED indev=%p dbg=%d thresh=%d\n",(void*)g_touch,g_dbg,g_swipe_thresh);
         } else fprintf(stderr,"touch create FAILED\n");
     } else fprintf(stderr,"touch OFF (no /usr/data/touch_on)\n");
+    frame_clock_init(lv_display_get_default());
+    frame_clock_set_fps(cfg_get_int("ui_fps", 1) ? 60 : 30);
+    if(ftrace_init(lv_display_get_default(), g_touch, FTRACE_FLAG, FTRACE_DIR)){
+        ftrace_set_content_cb(trace_content_position);
+        ftrace_set_mode(0, 0);
+    }
     fflush(stderr);
 
     int start = SCR_HOME;   /* no-arg default = home (boot supervisor launches with no args) */
@@ -5535,16 +6405,9 @@ int main(int argc, char **argv){
     printf("diskOS up (screen %d)\n", start); fflush(stdout);
 
     track_state_t st; unsigned last=~0u;
-    lv_indev_state_t prev_ts = LV_INDEV_STATE_RELEASED;
-    int shutdown_touch = 0;   /* discard a touch that overlaps shutdown, through its release */
-    int sx=0, sy=0, lastx=0, lasty=0; uint32_t sms=0; int s_press_scr=SCR_HOME;   /* swipe tracking + the screen the press began on */
-    int s_qs_pull_cand=0, s_qs_close_cand=0;   /* quick settings pull-down / close tracking */
-    int nav_press_ok = 0;   /* the press began where a Home swipe may apply (nav_swipe_ok at the press) */
-    int edge_back = 0;      /* a left-edge press that may finish as a Back at any speed (cleared when the gesture turns into something else) */
-    int cover_tap=0;   /* press landed on the NP cover -> LVGL's cover click opens full-screen art (not a seek) */
-    int fsart_touch=0; /* press began while full-screen art was up -> LVGL's overlay click closes it; we only swallow */
-    int sleep_touch=0; /* press began while the sleep popover was up -> swallow the whole gesture (no ring seek) */
-    int modal_touch=0; /* a dialog/menu was on the top layer at the press (or opened mid-gesture) -> LVGL alone owns the gesture, press..release */
+    touch_loop.prev_ts = LV_INDEV_STATE_RELEASED;
+    touch_loop.s_press_scr = SCR_HOME;
+    screen_backdrag_set_gate(backdrag_gate);
     int last_playing=-1;   /* play/pause inference lives beside the seek dispatch */
     char np_last_path[TRACK_PATH_MAX] = "";   /* last track whose art/backdrop was pushed - so a mere position tick doesn't re-invalidate the 360px backdrop */
     char np_last_title[sizeof st.title] = "", np_last_artist[sizeof st.artist] = "";
@@ -5626,7 +6489,7 @@ int main(int argc, char **argv){
         bt_prepare_tick();
         route_resume_tick();
         ipc_bt_autonext_poll(lv_tick_get(),
-            fw_os_ver() == 257 && g_route_mac[0] && ui_get_source_mode() == 0 &&
+            (fw_os_ver() == 257 || fw_os_ver() == 273) && g_route_mac[0] && ui_get_source_mode() == 0 &&
             !ui_receiver_in_use() && !ui_cast_session_active() && !local_start_blocked() &&
             modes_output_route() == OUT_INTERNAL && !cfg_get_int("spdif", 0) &&
             !modes_output_busy() && !ui_player_settling(), cfg_get_int("gapless", -1));
@@ -5812,372 +6675,46 @@ int main(int argc, char **argv){
         albumwall_poll_sync(bl_state != 2);
         nphub_poll_sync(bl_state != 2);
         int shutdown_input = shutdown_input_blocked();
-        if(shutdown_input) shutdown_touch = 1;
-        g_touch_modal_press = 0;   /* set again by touch_modal_press_cb if this frame's reads deliver a press on a dialog */
-        if(g_touch && (shutdown_touch || bl_state == 2 || woke)){
+        touch_loop.shutdown_input = shutdown_input;
+        touch_loop.player_off = pk.player_off;
+        touch_loop.last_activity = last_activity;
+        touch_loop.woke = woke;
+        touch_loop.bl_state = bl_state;
+        if(shutdown_input) touch_loop.shutdown_touch = 1;
+        disc_touch_begin_frame(g_touch);
+        back_touch_begin_frame(touch_loop.shutdown_touch || woke || bl_state == 2);
+        g_touch_modal_press = 0;
+        if(g_touch && (touch_loop.shutdown_touch || bl_state == 2 || woke)){
             lv_indev_wait_release(g_touch);
-            lv_indev_read(g_touch);   /* read the touch now: the latch must see the waking press, not an old sample */
+            disc_touch_read(g_touch);
         }
-        if(g_touch && g_touch_raw>=0)lv_indev_read(g_touch);
+        if(g_touch && !back_touch.blocked && (g_touch_raw >= 0 || screen_backdrag_settling()))
+            disc_touch_read(g_touch);
         uint32_t wait = lv_timer_handler();
-        if(bl_state != 2 && g_draw_dark){   /* waking: repaint everything, then light it (draw_set_dark) */
-            /* Artwork completion is retained while dark and applied above. */
+        if(g_touch) disc_touch_finish(g_touch);
+        if((touch_loop.shutdown_touch || touch_loop.woke) && !back_touch.down) touch_legacy_dispatch();
+        last_activity = back_touch.down && touch_loop.bl_state != 2
+                      ? lv_tick_get() : touch_loop.last_activity;
+        woke = touch_loop.woke;
+        if(bl_state != touch_loop.bl_state) bl_state = touch_loop.bl_state;
+        if(bl_state != 2 && g_draw_dark){
             draw_set_dark(0);
-            saver_wake();   /* the one deferred Custom-image message, now that the panel is lit */
-            ui_np_wake();   /* the sharp cover a dark Now Playing entry did not ask for */
+            saver_wake();
+            ui_np_wake();
         }
 #ifdef DISKOS_PROFILE
         clock_gettime(CLOCK_MONOTONIC, &pb);
         unsigned long long prof_h = (unsigned long long)(pb.tv_sec - pa.tv_sec) * 1000000000ULL + (unsigned long long)(pb.tv_nsec - pa.tv_nsec);
 #endif
-        /* (boot watchdog was already disarmed before the loop, after the first frame
-         * actually painted - see lv_refr_now above.) */
 
         if(g_app_pending){          /* run a launched app between frames */
             g_app_pending = 0;
-            edge_back = 0;          /* the app owns the screen: no gesture continues under it */
-            screen_back();          /* leave the Apps screen first */
+            touch_loop.edge_back = 0;
+            screen_back();
             app_run(g_app_exec);
-            last = ~0u;             /* force a state refresh after returning */
-            last_activity = lv_tick_get();   /* using an app counts as activity */
-        }
-
-        if(g_touch){
-            lv_indev_state_t ts = lv_indev_get_state(g_touch);
-            lv_point_t p; lv_indev_get_point(g_touch, &p);
-            if(shutdown_touch){
-                edge_back = 0; nav_press_ok = 0;
-                rim_state = RIM_IDLE; rim_scroller = NULL; rim_cover = 0;
-                albumwall_drag_cancel();
-                cover_tap = fsart_touch = sleep_touch = modal_touch = woke = 0;
-                prev_ts = LV_INDEV_STATE_RELEASED;
-                if(!shutdown_input && ts == LV_INDEV_STATE_RELEASED) shutdown_touch = 0;
-            } else if(woke){
-                /* Includes raw-evdev wake, even if LVGL coalesced the press. */
-                last_activity = lv_tick_get();
-                if(ts == LV_INDEV_STATE_RELEASED) woke = 0;
-            } else if(kbinput_active()){
-                /* the modal keyboard owns all touch - don't run nav gestures */
-                edge_back = 0; nav_press_ok = 0;
-            } else if(splash_active()){
-                /* boot animation is playing on top layer: swallow gestures until player is ready */
-                edge_back = 0; nav_press_ok = 0;
-            } else if(ts==LV_INDEV_STATE_PRESSED && prev_ts==LV_INDEV_STATE_RELEASED){
-                /* press edge: start of a potential swipe */
-                last_activity = lv_tick_get();
-                if(bl_state == 2 || screen_current()==SCR_SAVER){
-                    /* a touch on an off screen or the saver only wakes, through its release (a dimmed screen stays usable) */
-                    if(bl_state && !pk.player_off){ wake_backlight(ui_effective_brightness()); bl_state = 0; g_screen_off = 0; }
-                    if(screen_current()==SCR_SAVER) screen_back();
-                    woke = 1;
-                } else {
-                    sx=p.x; sy=p.y; lastx=p.x; lasty=p.y; sms=lv_tick_get();
-                    g_press_sx = g_press_lx = p.x; g_press_sy = g_press_ly = p.y;
-                    s_press_scr=screen_current();   /* a gesture belongs to the screen it STARTED on */
-                    s_qs_pull_cand = (s_press_scr != SCR_QUICK && s_press_scr != SCR_SAVER &&
-                                     (sy <= 55 || (s_press_scr == SCR_MODELOCK && sy <= 100)));
-                    s_qs_close_cand = (s_press_scr == SCR_QUICK);
-                    cover_tap = 0;
-                    fsart_touch = ui_np_fsart_active();   /* latch: overlay owns this whole gesture */
-                    sleep_touch = ui_np_overlay_active(); /* latch: the sleep popover owns this whole gesture */
-                    /* latch: a modal, dialog, volume overlay, or alphabet grid overlay owns this whole gesture.
-                     * g_touch_modal_press keeps a dialog/grid LVGL saw at the press even if an event handler
-                     * dismissed it before this check */
-                    int grid_touch = (screen_current() == SCR_ALBUMWALL && (albumwall_is_grid_open() || albumwall_is_az_btn_hit(sx, sy))) ||
-                                     (screen_current() == SCR_LIBRARY && library_is_grid_open()) ||
-                                     (screen_current() == SCR_FOLDER && folderbrowser_is_grid_open());
-                    modal_touch = screen_modal_open() || g_touch_modal_press ||
-                                  screen_dialog_open() || ui_volume_hit(sx, sy) || grid_touch;
-                    if(fsart_touch || sleep_touch || modal_touch){
-                        /* a modal overlay is up -> LVGL handles it; arm no ring seek / rim scroll / cover-flow drag here */
-                    } else if(screen_current()==SCR_NOWPLAYING){
-                        /* A press within the album-cover square (centre 180,116; ~148px) is a
-                         * candidate to open full-screen art - DON'T arm a seek there, so the tap
-                         * can't be eaten by the ring (LVGL's cover click opens it). Presses
-                         * elsewhere on NP drive the seek. */
-                        if(ui_np_cover_hit(sx, sy)) cover_tap = 1;   /* wherever the theme put the cover */
-                        else ui_np_seek_press(sx, sy);   /* (it never arms in the bottom band: that is the Home swipe's) */
-                    }
-                    else {
-                        s_fast_scroll_active = 0;
-                        s_fast_scroll_cand = 0;
-                        s_fast_scroller = ui_active_scroller();
-                        if (s_fast_scroller && sx >= 310 && sy >= 60 && sy <= 320) {
-                            if(screen_current() == SCR_LIBRARY && !library_fast_scroll_ok()){
-                                s_fast_scroller = NULL;
-                            } else {
-                                s_fast_scroll_cand = 1;
-                            }
-                        }
-                        s_aw_bar_drag = 0;
-                        rim_press(sx, sy);    /* arm rim-scroll candidate (long lists AND the cover flow) */
-                        if(rim_state==RIM_IDLE && screen_current()==SCR_ALBUMWALL &&
-                           sx >= BACK_START_MAX_X && !albumwall_is_grid_open()){
-                            if(sx >= 90 && sx <= 270 && sy >= 295 && sy <= 345){
-                                s_aw_bar_drag = 1;
-                                float norm = ((float)sx - 110.0f) / 140.0f;
-                                albumwall_scrub_to(norm);
-                                lv_indev_wait_release(g_touch);
-                            } else {
-                                albumwall_drag_begin(sx);   /* CENTRE press -> linear drag. Rim-band press is rim-only, and */
-                            }
-                        }                                   /* the left edge is reserved for the back-swipe (not armed as a drag) */
-                    }
-                    nav_press_ok = nav_swipe_ok(s_press_scr, fsart_touch || sleep_touch || modal_touch, bl_state != 2);
-                    edge_back = nav_press_ok && sx < BACK_START_MAX_X && !screen_on_drag_control(sx, sy);   /* a slow slide from the left edge is still a Back; a slider keeps its drag */
-                    fprintf(stderr,"TAP x=%d y=%d\n",sx,sy); fflush(stderr);
-                    if(g_dbg && g_dbgdot){
-                        lv_obj_set_pos(g_dbgdot, sx-13, sy-13);
-                        lv_obj_clear_flag(g_dbgdot, LV_OBJ_FLAG_HIDDEN);
-                    }
-                }
-            } else if(ts==LV_INDEV_STATE_PRESSED){
-                last_activity = lv_tick_get();
-                lastx=p.x; lasty=p.y; g_press_lx=p.x; g_press_ly=p.y;
-                int cur_scr = screen_current();
-                int qs_drag = screenmgr_qs_is_dragging();
-                if(s_qs_pull_cand){
-                    int dy = p.y - sy, dx = p.x - sx;
-                    int adx = dx < 0 ? -dx : dx;
-                    if(dy >= 10 && dy > (adx * 4 / 3)){
-                        if(!qs_drag){
-                            if(cur_scr == SCR_NOWPLAYING) ui_np_seek_cancel();
-                            if(cur_scr == SCR_ALBUMWALL) albumwall_drag_cancel();
-                            rim_state = RIM_IDLE;
-                            screenmgr_qs_pull_begin(s_press_scr);
-                            qs_drag = 1;
-                        }
-                        screenmgr_qs_pull_move(dy);
-                    }
-                } else if(s_qs_close_cand){
-                    int dy = p.y - sy, dx = p.x - sx;
-                    int adx = dx < 0 ? -dx : dx;
-                    if(dy <= -10 && (-dy) > (adx * 4 / 3)){
-                        if(!qs_drag){
-                            screenmgr_qs_close_begin();
-                            qs_drag = 2;
-                        }
-                        screenmgr_qs_close_move(dy);
-                    }
-                }
-                if(s_fast_scroll_cand){
-                    int dy = p.y - sy, dx = p.x - sx;
-                    int ady = dy < 0 ? -dy : dy;
-                    int adx = dx < 0 ? -dx : dx;
-                    if(!s_fast_scroll_active && ady >= 8 && ady > adx){
-                        if(s_fast_scroller && lv_obj_is_valid(s_fast_scroller)){
-                            int top = lv_obj_get_scroll_top(s_fast_scroller);
-                            int bot = lv_obj_get_scroll_bottom(s_fast_scroller);
-                            if((top + bot) >= 180){
-                                s_fast_scroll_active = 1;
-                                rim_state = RIM_IDLE;
-                                lv_indev_wait_release(g_touch);
-                            } else {
-                                s_fast_scroll_cand = 0;
-                            }
-                        } else {
-                            s_fast_scroll_cand = 0;
-                        }
-                    }
-                }
-                if(cur_scr == SCR_ALBUMWALL && !albumwall_is_grid_open() &&
-                   sx >= 90 && sx <= 270 && sy >= 295 && sy <= 345){
-                    int dx = p.x - sx, dy = p.y - sy;
-                    int adx = dx < 0 ? -dx : dx;
-                    int ady = dy < 0 ? -dy : dy;
-                    if(!s_aw_bar_drag && adx >= 6 && adx > ady){
-                        s_aw_bar_drag = 1;
-                        albumwall_drag_cancel();
-                        rim_state = RIM_IDLE;
-                        lv_indev_wait_release(g_touch);
-                    }
-                }
-                int rim_own = 0;
-                if(!modal_touch && screen_dialog_open()){
-                    /* a dialog opened under a gesture that was already running: end whatever it armed (rim scroll, cover-flow
-                     * drag, ring seek) so nothing keeps acting on the screen behind the dialog */
-                    modal_touch = 1;
-                    rim_release(); albumwall_drag_cancel(); ui_np_seek_cancel();
-                }
-                if(modal_touch){
-                    rim_own = 0;
-                } else if(qs_drag){
-                    /* Quick Settings pull owns the touch */
-                } else if(s_fast_scroll_active && s_fast_scroller && lv_obj_is_valid(s_fast_scroller)){
-                    if(s_fast_scroller != ui_active_scroller()){
-                        s_fast_scroll_active = 0;
-                        s_fast_scroller = NULL;
-                    } else {
-                        float t_top = 75.0f, t_bot = 285.0f;
-                        float norm = ((float)p.y - t_top) / (t_bot - t_top);
-                        if(norm < 0.0f) norm = 0.0f;
-                        if(norm > 1.0f) norm = 1.0f;
-                        int top = lv_obj_get_scroll_top(s_fast_scroller);
-                        int bot = lv_obj_get_scroll_bottom(s_fast_scroller);
-                        int total = top + bot;
-                        if(total > 0){
-                            int target_y = (int)(norm * (float)total);
-                            if(target_y < 0) target_y = 0;
-                            else if(target_y > total) target_y = total;
-                            lv_obj_scroll_to_y(s_fast_scroller, target_y, LV_ANIM_OFF);
-                            if(cur_scr == SCR_FOLDER) folderbrowser_scroll_letter_tick();
-                            else if(cur_scr == SCR_LIBRARY) library_scroll_letter_tick();
-                        }
-                    }
-                } else if(s_aw_bar_drag){
-                    float norm = ((float)p.x - 110.0f) / 140.0f;
-                    albumwall_scrub_to(norm);
-                } else if(cur_scr==SCR_NOWPLAYING && !ui_np_fsart_active() && !sleep_touch) ui_np_seek_move(p.x, p.y);
-                else if(rim_move(p.x, p.y)){ rim_own = 1; /* rim drag owns the gesture (list or cover flow) */ }
-                else if(cur_scr==SCR_ALBUMWALL && rim_state==RIM_IDLE) albumwall_drag(p.x);  /* linear drag only when no rim gesture is armed */
-
-                /* a gesture that turns into a rim scroll, a dialog or another screen is neither a Home swipe nor a slow Back;
-                 * one that turns into a list scroll is no slow Back */
-                if(qs_drag || s_fast_scroll_active || s_aw_bar_drag || rim_own || screen_current() != s_press_scr ||
-                   !nav_swipe_ok(screen_current(), fsart_touch || sleep_touch || modal_touch, bl_state != 2))
-                    nav_press_ok = 0;
-                if(!nav_press_ok || (lv_indev_get_scroll_obj(g_touch) && lv_indev_get_scroll_dir(g_touch) == LV_DIR_VER))
-                    edge_back = 0;
-            } else if(ts==LV_INDEV_STATE_RELEASED && prev_ts==LV_INDEV_STATE_PRESSED){
-                /* The evdev driver can fuse the final movement into the release frame, so the last PRESSED
-                 * sample (lastx/lasty) may lag the true lift point. Fold the release coordinates in (bounds-
-                 * guarded against a garbage frame) BEFORE classifying, so a fast flick can't read as a small
-                 * tap and open/play an album (cover flow) or misfire a seek/swipe. */
-                if(!modal_touch && screen_dialog_open()){
-                    /* a dialog first seen at the release (it opened after the last PRESSED sample): end what the
-                     * gesture armed before anything below can commit it (a seek behind the dialog) */
-                    modal_touch = 1;
-                    rim_release();
-                    albumwall_drag_cancel();
-                    ui_np_seek_cancel();
-                }
-                if(p.x >= 0 && p.x < 360 && p.y >= 0 && p.y < 360){ lastx = p.x; lasty = p.y; g_press_lx = p.x; g_press_ly = p.y; }
-                if(splash_active()){
-                    /* swallow release while boot animation is active */
-                } else if(woke){
-                    woke = 0;   /* swallow the release that woke the saver */
-                } else if(s_fast_scroll_active || s_aw_bar_drag){
-                    if(s_aw_bar_drag) albumwall_settle();
-                    if(s_fast_scroll_active && s_fast_scroller && lv_obj_is_valid(s_fast_scroller)){
-                        s_fast_scroll_active = 0;
-                        lv_obj_send_event(s_fast_scroller, LV_EVENT_SCROLL, NULL);
-                    }
-                    s_fast_scroll_active = 0;
-                    s_fast_scroll_cand = 0;
-                    s_fast_scroller = NULL;
-                    s_aw_bar_drag = 0;
-                    s_qs_pull_cand = 0;
-                    s_qs_close_cand = 0;
-                } else if(screenmgr_qs_is_dragging()){
-                    int dy = lasty - sy;
-                    uint32_t dt = lv_tick_elaps(sms);
-                    if(screenmgr_qs_is_dragging() == 1)
-                        screenmgr_qs_pull_end(dy, dt);
-                    else
-                        screenmgr_qs_close_end(dy, dt);
-                    s_fast_scroll_cand = 0;
-                    s_fast_scroller = NULL;
-                    s_qs_pull_cand = 0;
-                    s_qs_close_cand = 0;
-                } else if(rim_release()){
-                    s_fast_scroll_cand = 0;
-                    s_fast_scroller = NULL;
-                    s_qs_pull_cand = 0;
-                    s_qs_close_cand = 0;
-                    /* rim-scroll owned this gesture -> no nav/tap classification */
-                } else {
-                    s_fast_scroll_cand = 0;
-                    s_fast_scroller = NULL;
-                    s_qs_pull_cand = 0;
-                    s_qs_close_cand = 0;
-
-                    /* release edge: classify the swipe */
-                    int dx=lastx-sx, dy=lasty-sy;
-                    int adx=dx<0?-dx:dx, ady=dy<0?-dy:dy;
-                    uint32_t dt=lv_tick_elaps(sms);
-                    int cur=screen_current();
-                    /* fsart is owned entirely by LVGL (cover click opens, overlay click closes).
-                     * Swallow (never open/close/seek/nav) when the overlay is up / the press began
-                     * on it (fsart_touch), or when this is a genuine TAP that began on the cover
-                     * (cover_tap + small travel) - LVGL's cover click opens that one. A SWIPE that
-                     * merely started on the cover is NOT LVGL's (its cover click ignores slides), so
-                     * it must still fall through to nav (back/hub). Order-independent: only LVGL
-                     * mutates fsart state, so there's no open/close race. */
-                    int cover_tap_gesture = cover_tap && adx < 20 && ady < 20;
-                    int lvgl_owned = fsart_touch || cover_tap_gesture || sleep_touch || modal_touch;
-                    /* a committed seek on Now Playing consumes the gesture. Replay the (fused) final
-                     * position through the move handler first so the ring commits the release point, not
-                     * the last PRESSED sample. */
-                    int seek_consumed = 0;
-                    if(!lvgl_owned && cur==SCR_NOWPLAYING && !ui_np_fsart_active()){
-                        ui_np_seek_move(lastx, lasty);
-                        seek_consumed = ui_np_seek_release(lastx, lasty);
-                    }
-                    int vert = ady > adx*2, horiz = adx > ady*2;
-                    if(lvgl_owned || ui_np_fsart_active()){
-                        /* swallow - LVGL handled (or will handle) the open/close */
-                    } else if(cur == SCR_MODELOCK || s_press_scr == SCR_MODELOCK){
-                        /* On lockdown mode, allow top pull-down to open Quick Settings (status bar) */
-                        if((sy < 140 && dy > 20 && ady > (adx / 2)) || (sy < 80 && dy > 15)){
-                            screen_show(SCR_QUICK);
-                            quicksettings_refresh(playing);
-                        } else if(sx < 120 && dx > 25 && adx > ady){
-                            /* swipe back gesture prompts exit confirmation */
-                            modelock_prompt_exit();
-                        }
-                        /* swallow all other nav gestures in lockdown mode */
-                    } else if(!seek_consumed && !screen_modal_open()){
-                    /* a left-edge Back may be slow (no time limit) when the press began where Back applies and nothing
-                     * else took the gesture; the final position still has to meet the rule, so sliding back before the
-                     * release is not a Back */
-                    int slow = edge_back && cur == s_press_scr && nav_swipe_ok(cur, 0, bl_state != 2);
-                    if(cur==SCR_QUICK && vert && dy<0 && ady>=g_swipe_thresh && dt<700){
-                        screen_back();                       /* swipe up closes quick settings */
-                    } else if(cur!=SCR_QUICK && cur!=SCR_SAVER && sy<=55 &&
-                              vert && dy>0 && dy>=g_swipe_thresh && dt<700){
-                        screen_show(SCR_QUICK);              /* pull down from top edge */
-                        quicksettings_refresh(ui_view_playing());
-                    } else if(sy >= HOME_SWIPE_Y && vert && dy<0 && ady>=g_swipe_thresh && dt<700 &&
-                              nav_press_ok && cur==s_press_scr && nav_swipe_ok(cur, 0, bl_state != 2)){
-                        go_home(cur);                        /* quick swipe up from the bottom edge = Home */
-                    } else if(cur==SCR_NOWPLAYING){
-                        /* On Now Playing a nav swipe must be a LONG, STRAIGHT,
-                         * horizontal slide (so it's not confused with a seek drag
-                         * along the ring): right = hub, left = back. */
-                        if(adx >= NP_NAV_DIST && adx > ady*NP_NAV_STRAIGHT && (dt<900 || (slow && dx>0))){
-                            if(dx < 0) screen_show(SCR_NPHUB);
-                            else       screen_back();
-                        }
-                    } else if(cur==SCR_HOME && horiz && dx<0 && adx>=g_swipe_thresh && dt<700){
-                        apps_reload();
-                        screen_show(SCR_APPS);    /* slide in the Apps panel */
-                    } else if(cur==SCR_ALBUMWALL && s_press_scr==SCR_ALBUMWALL && !albumwall_is_grid_open()){
-                        /* gated on s_press_scr so the very tap that OPENED the cover flow (a click on the
-                         * Library "Albums" row) is never re-read here as a cover tap that plays. */
-                        if(sx < BACK_START_MAX_X && horiz && dx>0 && adx>=g_swipe_thresh && (dt<700 || slow)){
-                            albumwall_drag_cancel();            /* left-edge right-swipe = back (drag wasn't armed here) */
-                            screen_back();
-                        } else if(adx<18 && ady<18 && sx>=100 && sx<=260 && sy>=76 && sy<=214 && dt<900){
-                            albumwall_drag_cancel();            /* a still touch on the centre cover = tap */
-                            if(dt >= 500) albumwall_play();     /* long-press the cover = play the whole album */
-                            else          albumwall_open();     /* tap the cover = open the album's track list */
-                        } else {
-                            albumwall_drag(lastx);              /* apply the (fused) final finger position first */
-                            albumwall_drag_end();               /* then finger drag -> inertial fling + snap */
-                        }
-                    } else if(horiz && dx>0 && adx>=g_swipe_thresh && (dt<700 || slow) &&
-                              sx < BACK_START_MAX_X){
-                        fprintf(stderr,"BACK swipe sx=%d dx=%d dy=%d dt=%u\n",sx,dx,dy,dt); fflush(stderr);
-                        /* inside Library or Folder Browser, step through internal sub-views / folders first */
-                        if(cur==SCR_LIBRARY && library_back()){}
-                        else if(cur==SCR_FOLDER && folderbrowser_back()){}
-                        else screen_back();
-                    }
-                    }
-                }
-                edge_back = 0; nav_press_ok = 0;   /* every release ends the gesture: rim scroll, seek, overlay and wake releases too */
-            }
-            if(!shutdown_touch) prev_ts = ts;
+            touch_discard_contacts();
+            last = ~0u;
+            last_activity = lv_tick_get();
         }
 
         /* 0201 is a play/pause TOGGLE, so we must only ever send it while genuinely playing (sending it
@@ -6367,7 +6904,7 @@ int main(int argc, char **argv){
             while((raw=read(g_touch_raw,rb,sizeof rb))>0) any = 1;
             if(raw==0 || (raw<0 && errno!=EAGAIN && errno!=EWOULDBLOCK && errno!=EINTR)){
                 close(g_touch_raw); g_touch_raw = -1;
-                if(g_touch) lv_indev_set_mode(g_touch, LV_INDEV_MODE_TIMER);
+                if(disc_touch_live(g_touch)) lv_indev_set_mode(g_touch, LV_INDEV_MODE_TIMER);
             }
             int touch_wake_ok = cfg_get_int("touch_wake", 0);
             if(any && bl_state && !shutdown_input_blocked()){   /* shutdown owns touch */
@@ -6389,7 +6926,7 @@ int main(int argc, char **argv){
                     }
                     bl_state = 0; g_screen_off = 0;
                     manual_btn_off = 0;
-                    woke = 1; prev_ts = LV_INDEV_STATE_RELEASED;
+                    woke = 1; touch_loop.prev_ts = LV_INDEV_STATE_RELEASED;
                     if(g_touch) lv_indev_wait_release(g_touch);
                     if(screen_current() == SCR_SAVER) screen_back();
                 }
@@ -6504,7 +7041,7 @@ int main(int argc, char **argv){
          * universal event path. Preserve its 250-ms observation deadline. */
         wait=ui_deadline_min(wait,now,last_blpoll+250);
         if(g_draw_dark && bl_state!=2)wait=0; /* wake repaint precedes brightness without another sleep */
-        if(prev_ts==LV_INDEV_STATE_PRESSED)wait=ui_deadline_min(wait,now,now+8);
+        if(back_touch.down || touch_loop.prev_ts==LV_INDEV_STATE_PRESSED)wait=ui_deadline_min(wait,now,now+8);
         else if(bl_state == 2) wait=ui_deadline_min(wait,now,now+500);
         else if(bl_state == 1) wait=ui_deadline_min(wait,now,now+33);
         else wait=ui_deadline_min(wait,now,now+33);
@@ -6577,15 +7114,27 @@ int main(int argc, char **argv){
           unsigned long long body = (unsigned long long)(pc.tv_sec - pa.tv_sec) * 1000000000ULL + (unsigned long long)(pc.tv_nsec - pa.tv_nsec) - prof_h;
           prof_loop(busy, bl_state, lv_anim_count_running(), prof_h, body); }
 #endif
+        if((touch_scroll_target() || back_touch.owner != BACK_TOUCH_NONE ||
+            albumwall_motion_running() || screen_backdrag_settling()) && !touch_view_live())
+            touch_motion_cancel();
+        if(bl_state != 2){
+            bool motion = screen_page_moving() || screen_backdrag_settling() ||
+                          screen_backdrag_tracking_motion() ||
+                          touch_scroll_running() || albumwall_motion_running();
+            if(motion || frame_clock_deadline() != UINT64_MAX)
+                frame_clock_run(frame_clock_now(), motion, touch_motion_frame);
+        }
         for(lv_timer_t *timer=lv_timer_get_next(NULL);timer;timer=lv_timer_get_next(timer)){
-            if(!timer->paused)wait=ui_deadline_min(wait,now,timer->last_run+timer->period);
+            if(!timer->paused && !frame_clock_excludes(timer))wait=ui_deadline_min(wait,now,timer->last_run+timer->period);
         }
         int pwr_fd = pwrkey_get_fd();
         int touch_wake_en = cfg_get_int("touch_wake", 0);
         int touch_fd = (bl_state == 2 && (!touch_wake_en || manual_btn_off)) ? -1 : g_touch_raw;
         int avrcp_fd = bt_avrcp_fd();
-        int inputs[] = {touch_fd, g_key_fd, file_observer_fd(), pwr_fd, avrcp_fd};
-        ui_wake_wait(wait_origin + wait, inputs, sizeof inputs / sizeof inputs[0]);
+        int inputs[] = {touch_fd, g_key_fd, file_observer_fd(), pwr_fd, avrcp_fd, disc_touch_deferred_fd(g_touch)};
+        uint64_t deadline = frame_clock_deadline();
+        if(wait_origin + wait < deadline) deadline = wait_origin + wait;
+        ui_wake_wait(deadline, inputs, sizeof inputs / sizeof inputs[0]);
     }
     usage_save();
     return 0;

@@ -39,8 +39,20 @@ jack_test: jack_test.c ../jack_detect.c ../jack_detect.h
 usage_test: usage_test.c ../usage_logic.h
 	$(CC) $(CFLAGS) -I.. usage_test.c -o $@
 
+wifiscan_test: ../wifiscan.c wifiscan_test.c ../wifiscan.h
+	$(CC) $(CFLAGS) -I.. ../wifiscan.c wifiscan_test.c -o $@
+
+v130_test: v130_test.c
+	$(CC) $(CFLAGS) v130_test.c -o $@
+
+motion_test: ../motion.c motion_test.c ../motion.h
+	$(CC) $(CFLAGS) -ffp-contract=off -I.. ../motion.c motion_test.c -o $@ -lm
+
+thirdparty_apps_test: ../thirdparty_apps.c thirdparty_apps_test.c ../thirdparty_apps.h ../jsmn.h
+	$(CC) $(CFLAGS) -DTHIRDPARTY_TEST_PATHS -I.. ../thirdparty_apps.c thirdparty_apps_test.c -o $@
+
 .PHONY: run clean
-run: config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq_test jack_test usage_test
+run: config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq_test jack_test usage_test wifiscan_test v130_test motion_test thirdparty_apps_test
 	./config_test
 	@echo "--- playstate ---"
 	./playstate_test
@@ -58,6 +70,14 @@ run: config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq
 	./jack_test
 	@echo "--- usage ---"
 	./usage_test
+	@echo "--- wifiscan ---"
+	./wifiscan_test
+	@echo "--- v130 ---"
+	./v130_test
+	@echo "--- motion ---"
+	./motion_test
+	@echo "--- thirdparty_apps ---"
+	./thirdparty_apps_test
 
 clean:
-	rm -f config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq_test jack_test usage_test
+	rm -f config_test playstate_test wifi_test bt_test avrcp_test charger_test autoeq_test jack_test usage_test wifiscan_test v130_test motion_test thirdparty_apps_test

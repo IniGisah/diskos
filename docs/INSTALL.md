@@ -1,16 +1,16 @@
-# Install diskOS v1.8.0 (upstream 1.2.3)
+# Install diskOS v1.9.0 (upstream 1.3.0)
 
 [Home](../README.md) | [Tour](TOUR.md) | [Privacy](PRIVACY.md)
 
 > [!CAUTION]
 > Flashing replaces the Disc's system software. Stored data is not wiped, and the SD card is not changed. Back up the card and keep a copy of the saved stock image on separate storage. Use a reliable USB cable, keep it connected, and keep the computer awake until flashing finishes. An interrupted flash may require [mask-ROM recovery](#restore-stock-and-recover).
 
-The installer builds an image locally from an official FiiO firmware archive. Select the version already on your Disc, then use **Get firmware** to download and verify its ZIP, or **Browse...** for a matching local copy. It accepts V2.09, V2.28, V2.40, and V2.57. This release installs diskOS **v1.8.0** (synchronized with upstream v1.2.3), bundling the custom UI (`mq_ui`), Web UI remote daemon (`diskos-webd`), and custom BlueALSA (`bluealsa-custom`). Upstream 1.2.3 brings HarfBuzz Arabic/Hebrew/Indic complex script shaping, rowpool virtualization, 0% low-battery countdown dialog, and static squashfs fallbacks. See [Upgrading to v1.8.0](#upgrading-to-v180) for the update scope.
+The installer builds an image locally from an official FiiO firmware archive. Select the version already on your Disc, then use **Get firmware** to download and verify its ZIP, or **Browse...** for a matching local copy. It accepts V2.09, V2.28, V2.40, V2.57, and V2.73. This release installs diskOS **v1.9.0** (synchronized selectively with upstream v1.3.0), bundling the custom UI (`mq_ui`), Web UI remote daemon (`diskos-webd`), and custom BlueALSA (`bluealsa-custom`). See [Upgrading to v1.9.0](#upgrading-to-v190) for the update scope.
 
 ## Requirements
 
 - A **FiiO Snowsky Disc** with supported stock firmware.
-- The version already on your Disc: V2.09, V2.28, V2.40 or V2.57. **Get firmware** obtains
+- The version already on your Disc: V2.09, V2.28, V2.40, V2.57 or V2.73. **Get firmware** obtains
   its matching official FiiO `.zip`; **Browse...** accepts a local copy for offline use.
   The installer decrypts and extracts its root filesystem locally.
 - A reliable USB cable and about 20 uninterrupted minutes.
@@ -323,6 +323,12 @@ guessed block or bypass a refusal. If you cannot establish the matching firmware
 keep the logs and get help. The Linux installer also accepts
 `restore-stock --firmware <zip>` with the same matching firmware.
 
+## Upgrading to v1.9.0
+
+diskOS v1.9.0 adds FiiO Snowsky Disc **V2.73** firmware support, selective upstream **1.3.0** enhancements (Ogg artwork, ReplayGain, MaxVol, Song Info diagnostics, payload hardening), a 30/60 FPS selector with smooth touch-following scrolling and Home backdrop snapshots, custom PNG app icons, Polish (`LANG_PL`) localization, and installer upgrade-path guidance with verbose progress output.
+
+For a full flash, use the installer and matching flash tools with your official firmware archive. Back up the card and keep your saved stock image first. Follow the installation steps above; the installer checks that the kernel and recovery match the selected firmware. Settings and music are kept, downloaded app updates are cleared, and the included UI starts.
+
 ## Upgrading to v1.8.0
 
 diskOS v1.8.0 incorporates all upstream 1.2.3 enhancements (HarfBuzz complex script shaping, rowpool list virtualization, 0% low-battery countdown dialog, and boot-script log corrections) while preserving all fork features (Web UI remote control, 5-codec Bluetooth stack, USB DAC Mode 4, track artwork thumbnails, single-press hardware sleep/wake, CST816T touch-to-wake, 24h battery usage telemetry, AutoEQ importer, SGM41513/CW2217 power control, and 3.5mm/4.4mm jack detection).
@@ -341,7 +347,7 @@ saved stock image first. The installer accepts only unmodified official V2.09, V
 V2.57 firmware. Before writing, it checks that the Disc's kernel and recovery match the selected
 firmware. The saved stock image remains available for restore.
 
-The v1.8.0 release image includes the diskOS release key by default.
+The v1.9.0 release image includes the diskOS release key by default.
 Settings > Device > Update diskOS checks for a newer signed release and updates only the diskOS app,
 not stock firmware or the whole flashed image. After a trial update, choose Keep or Go back;
 a broken update rolls back automatically. Settings > Device > Allow diskOS Updates can stop
@@ -381,7 +387,7 @@ when a new playlist is created. Keep a copy of important playlists before downgr
 
 - **Linux x86-64:** supported.
 - **macOS, Apple Silicon:** use the self-contained release app; no separate runtime or tool installation.
-- **Windows 10/11 x64:** use the complete flash-enabled v1.8.0 release ZIP. It includes the runtime and native tools; only Disc driver setup asks for administrator approval. Source runs require a development opt-in to flash; use the release ZIP for normal installation.
+- **Windows 10/11 x64:** use the complete flash-enabled v1.9.0 release ZIP. It includes the runtime and native tools; only Disc driver setup asks for administrator approval. Source runs require a development opt-in to flash; use the release ZIP for normal installation.
 - **macOS, Intel:** build the native tools with `vendor/setup-macos.sh` (Homebrew build dependencies required).
 
 **Image builds work on the default case-insensitive macOS filesystem.** The installer creates

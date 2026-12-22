@@ -21,6 +21,14 @@ set -e
 
 if [ -z "${DISKOS_BLUEALSA_NO_KILL:-}" ]; then
     killall -9 bluealsa-custom 2>/dev/null || true
+    for _p in /proc/[0-9]*; do
+        _pid="${_p#/proc/}"
+        [ "$_pid" = "$$" ] && continue
+        _exe=$(readlink "$_p/exe" 2>/dev/null || true)
+        case "$_exe" in
+            */bluealsa-custom|*/bluealsa) kill -9 "$_pid" 2>/dev/null || true ;;
+        esac
+    done
 fi
 
 # Target selection: prioritize custom aptX-enabled binary (deployed or flashed)
@@ -30,6 +38,8 @@ elif [ -x "/usr/data/bluealsa-custom" ]; then
     TARGET="/usr/data/bluealsa-custom"
 elif [ -x "/opt/diskos/bin/bluealsa-custom" ]; then
     TARGET="/opt/diskos/bin/bluealsa-custom"
+elif [ -x "/tmp/diskos-app/bin/bluealsa-custom" ]; then
+    TARGET="/tmp/diskos-app/bin/bluealsa-custom"
 elif [ -x "/usr/bin/bluealsa" ]; then
     TARGET="/usr/bin/bluealsa"
 else
@@ -133,50 +143,58 @@ else
     fi
 fi
 
+EXEC_BIN="$TARGET"
+if [ "$IS_CUSTOM" -eq 1 ]; then
+    EXEC_DIR="${DISKOS_BLUEALSA_EXEC_DIR:-/tmp/.diskos-bluealsa}"
+    if mkdir -p "$EXEC_DIR" 2>/dev/null && ln -sf "$TARGET" "$EXEC_DIR/bluealsa" 2>/dev/null; then
+        EXEC_BIN="$EXEC_DIR/bluealsa"
+    fi
+fi
+
 if [ "$LL_ENABLED" -eq 1 ] && [ "$IS_TX" -eq 0 ]; then
     # LOW LATENCY MODE (BT Receiving only):
     # Disable high-latency / buffered codecs (AAC, aptX, aptX-HD, LDAC) so Android/iOS/PC
     # negotiates SBC only, keeping audio latency low (~80-120ms).
-    exec "$TARGET" "$@" --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac
+    exec "$EXEC_BIN" "$@" --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac
 elif [ "$IS_TX" -eq 0 ] && [ -n "$RX_CODEC" ] && [ "$RX_CODEC" != "AUTO" ] && [ "$RX_CODEC" != "Auto" ]; then
     # PREFERRED RECEIVER CODEC MODE (sink-only invocation):
     case "$RX_CODEC" in
         SBC|sbc)
-            exec "$TARGET" "$@" --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac
+            exec "$EXEC_BIN" "$@" --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac
             ;;
         AAC|aac)
-            exec "$TARGET" "$@" --codec=aac --codec=sbc --codec=-aptX --codec=-aptX-HD --codec=-ldac
+            exec "$EXEC_BIN" "$@" --codec=aac --codec=sbc --codec=-aptX --codec=-aptX-HD --codec=-ldac
             ;;
         LDAC|ldac)
-            exec "$TARGET" "$@" --codec=ldac --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD
+            exec "$EXEC_BIN" "$@" --codec=ldac --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD
             ;;
         aptX|aptx)
             if [ "$IS_CUSTOM" -eq 1 ]; then
-                exec "$TARGET" "$@" --codec=aptX --codec=sbc --codec=-aac --codec=-aptX-HD --codec=-ldac
+                exec "$EXEC_BIN" "$@" --codec=aptX --codec=sbc --codec=-aac --codec=-aptX-HD --codec=-ldac
             else
-                exec "$TARGET" "$@" --codec=sbc --codec=aac --codec=ldac
+                exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
             fi
             ;;
         aptX-HD|aptx-hd|aptXHD)
             if [ "$IS_CUSTOM" -eq 1 ]; then
-                exec "$TARGET" "$@" --codec=aptX-HD --codec=sbc --codec=-aac --codec=-aptX --codec=-ldac
+                exec "$EXEC_BIN" "$@" --codec=aptX-HD --codec=sbc --codec=-aac --codec=-aptX --codec=-ldac
             else
-                exec "$TARGET" "$@" --codec=sbc --codec=aac --codec=ldac
+                exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
             fi
             ;;
         *)
             if [ "$IS_CUSTOM" -eq 1 ]; then
-                exec "$TARGET" "$@" --codec=sbc --codec=aac --codec=aptX --codec=aptX-HD --codec=ldac
+                exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=aptX --codec=aptX-HD --codec=ldac
             else
-                exec "$TARGET" "$@" --codec=sbc --codec=aac --codec=ldac
+                exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
             fi
             ;;
     esac
 else
     # STANDARD MODE: enable all supported codecs
     if [ "$IS_CUSTOM" -eq 1 ]; then
-        exec "$TARGET" "$@" --codec=sbc --codec=aac --codec=aptX --codec=aptX-HD --codec=ldac
+        exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=aptX --codec=aptX-HD --codec=ldac
     else
-        exec "$TARGET" "$@" --codec=sbc --codec=aac --codec=ldac
+        exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
     fi
 fi

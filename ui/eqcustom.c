@@ -222,7 +222,14 @@ static void slot_label_sync(void){
     snprintf(b, sizeof b, "USER%d", g_slot - 10);
     lv_label_set_text(g_slotlbl, b);
     if(!g_slotname) return;
-    if(autoeq_slot_name_get(g_slot, nm, sizeof nm) == 0 && nm[0]){
+    int have = (autoeq_slot_name_get(g_slot, nm, sizeof nm) == 0 && nm[0]);
+    if(!have && fw_has_eq_name_sync()){
+        if(mdb_ui_read_begin()){
+            have = mdb_peq_get_name(g_slot, nm, sizeof nm);
+            mdb_ui_read_end();
+        }
+    }
+    if(have && nm[0]){
         lv_label_set_text(g_slotname, nm);
         lv_obj_remove_flag(g_slotname, LV_OBJ_FLAG_HIDDEN);
         lv_obj_align(g_slotlbl, LV_ALIGN_TOP_MID, 0, -1);
@@ -541,6 +548,45 @@ static int apply_autoeq_preset(int slot, const autoeq_preset_t *p){
     return 0;
 }
 
+/* V2.73 SET_MULTI_EQ_NAME (0677): verified from mq_ui@0x46e940..0x46e9f4.
+ * preset = (slot - 107) & 0xff -> USER1 (11) = 0xA0 .. USER10 (20) = 0xA9.
+ * payload = "%02X%02X" (start, end) + 8 bytes ASCII hex padded with 0x20 (' '). */
+static int peq_sanitize_sync_name(const char *in, char *out, size_t cap){
+    if(!out || cap < 2) return -1;
+    size_t o = 0;
+    for(const unsigned char *p = (const unsigned char *)(in ? in : ""); *p && o + 1 < cap && o < 8; p++){
+        unsigned char c = *p;
+        if((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+           || c == ' ' || c == '-' || c == '_' || c == '.' || c == '+'){
+            out[o++] = (char)c;
+        }
+    }
+    while(o > 0 && out[o - 1] == ' ') o--;
+    out[o] = '\0';
+    return (int)o;
+}
+static int peq_format_name_frame(int slot, const char *name, char *frame, size_t cap){
+    if(slot < SLOT_MIN || slot > SLOT_MAX || !frame || cap < 33) return -1;
+    char clean[16];
+    peq_sanitize_sync_name(name, clean, sizeof clean);
+    if(!clean[0]) snprintf(clean, sizeof clean, "USER%d", slot - 10);
+    unsigned preset = (unsigned)(slot - 107) & 0xFFu;
+    char hex[24];
+    snprintf(hex, sizeof hex, "%02X%02X", preset, preset);
+    for(int i = 0; i < 8; i++){
+        unsigned char ch = (i < (int)strlen(clean)) ? (unsigned char)clean[i] : 0x20u;
+        snprintf(hex + 4 + i * 2, 3, "%02X", (unsigned)ch);
+    }
+    snprintf(frame, cap, "0677%04X0000%s", 32u, hex);
+    return 0;
+}
+static void peq_send_name(int slot, const char *name){
+    if(!fw_has_eq_name_sync()) return;
+    char frame[48];
+    if(peq_format_name_frame(slot, name, frame, sizeof frame) == 0){
+        (void)ipc_send_cmd(frame);
+    }
+}
 static void finish_autoeq_import(const char *text, const char *disp_name, int slot, int include_shelves){
     autoeq_preset_t p;
     if(autoeq_parse(text, include_shelves, &p) != 0 || p.count == 0){
@@ -552,6 +598,7 @@ static void finish_autoeq_import(const char *text, const char *disp_name, int sl
         return;
     }
     autoeq_slot_name_set(slot, disp_name);
+    peq_send_name(slot, disp_name);
     g_slot = slot;
     cfg_set_int("eq_slot", g_slot);
     if(g_slotlbl){
@@ -628,6 +675,20 @@ static char *read_sd_text_file(const char *path){
     fclose(f);
     sd_io_end();
     if(buf && got == 0){ free(buf); return NULL; }
+    if(buf && got >= 2){
+        unsigned char b0 = (unsigned char)buf[0], b1 = (unsigned char)buf[1];
+        if((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF)){
+            int le = (b0 == 0xFF);
+            size_t out_n = 0;
+            for(size_t i = 2; i + 1 < got; i += 2){
+                unsigned int lo = (unsigned char)buf[i];
+                unsigned int hi = (unsigned char)buf[i + 1];
+                unsigned int cp = le ? (lo | (hi << 8)) : ((lo << 8) | hi);
+                buf[out_n++] = (cp < 0x80u) ? (char)cp : ' ';
+            }
+            buf[out_n] = 0;
+        }
+    }
     return buf;
 }
 
@@ -767,6 +828,31 @@ void eqcustom_open_import(void){
     ui_dialog_finalize(&d_ui);
 }
 
+static void rename_done_cb(const char *txt){
+    if(!txt) return;
+    char clean[16];
+    if(peq_sanitize_sync_name(txt, clean, sizeof clean) <= 0){
+        ui_toast(tr("Enter letters or numbers"));
+        return;
+    }
+    autoeq_slot_name_set(g_slot, clean);
+    peq_send_name(g_slot, clean);
+    slot_label_sync();
+    ui_toast(tr("EQ renamed"));
+}
+static void rename_btn_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    char cur[AUTOEQ_NAME_MAX] = {0};
+    if(autoeq_slot_name_get(g_slot, cur, sizeof cur) != 0 || !cur[0]){
+        if(fw_has_eq_name_sync() && mdb_ui_read_begin()){
+            (void)mdb_peq_get_name(g_slot, cur, sizeof cur);
+            mdb_ui_read_end();
+        }
+    }
+    if(!cur[0]) snprintf(cur, sizeof cur, "USER%d", g_slot - 10);
+    kbinput_open_limited("Rename EQ", cur, rename_done_cb, 8);
+}
+
 static void import_btn_cb(lv_event_t *e){
     if(lv_event_get_code(e) == LV_EVENT_CLICKED){
         g_pending_slot = g_slot;
@@ -879,10 +965,11 @@ void eqcustom_create(lv_obj_t *root){
     load_slot(g_slot);   /* construction is display-only (screens are built at startup); refresh handles entry */
     lv_obj_add_event_cb(root, peq_delete_cb, LV_EVENT_DELETE, NULL);
 
+    int has_rename = fw_has_eq_name_sync();
     lv_obj_t *flat = lv_button_create(root);
     lv_obj_remove_style_all(flat);
-    lv_obj_set_size(flat, fw_custom_peq_writable() ? 92 : 196, 34);
-    lv_obj_align(flat, LV_ALIGN_TOP_MID, fw_custom_peq_writable() ? -50 : 0, 296);
+    lv_obj_set_size(flat, fw_custom_peq_writable() ? (has_rename ? 72 : 92) : 196, 34);
+    lv_obj_align(flat, LV_ALIGN_TOP_MID, fw_custom_peq_writable() ? (has_rename ? -78 : -50) : 0, 296);
     lv_obj_set_ext_click_area(flat, 6);   /* 34px pill -> ~46px touch target */
     lv_obj_set_style_radius(flat, 17, 0);
     lv_obj_set_style_bg_color(flat, TC(SURFACE), 0);
@@ -893,10 +980,25 @@ void eqcustom_create(lv_obj_t *root){
     lv_obj_set_style_text_font(fll, TF(UI_14), 0);
     lv_obj_set_style_text_color(fll, TC(TEXT_PRIMARY), 0); lv_obj_center(fll);
     if(fw_custom_peq_writable()){
+        if(has_rename){
+            lv_obj_t *ren = lv_button_create(root);
+            lv_obj_remove_style_all(ren);
+            lv_obj_set_size(ren, 76, 34);
+            lv_obj_align(ren, LV_ALIGN_TOP_MID, 0, 296);
+            lv_obj_set_ext_click_area(ren, 6);
+            lv_obj_set_style_radius(ren, 17, 0);
+            lv_obj_set_style_bg_color(ren, TC(SURFACE), 0);
+            lv_obj_set_style_bg_opa(ren, LV_OPA_COVER, 0);
+            lv_obj_set_style_bg_color(ren, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+            ui_on(ren, rename_btn_cb, LV_EVENT_CLICKED, NULL, "eqcustom.rename", UI_CORE);
+            lv_obj_t *rl = lv_label_create(ren); lv_label_set_text(rl, tr("Rename"));
+            lv_obj_set_style_text_font(rl, TF(UI_14), 0);
+            lv_obj_set_style_text_color(rl, TC(TEXT_PRIMARY), 0); lv_obj_center(rl);
+        }
         lv_obj_t *imp = lv_button_create(root);
         lv_obj_remove_style_all(imp);
-        lv_obj_set_size(imp, 92, 34);
-        lv_obj_align(imp, LV_ALIGN_TOP_MID, 50, 296);
+        lv_obj_set_size(imp, has_rename ? 72 : 92, 34);
+        lv_obj_align(imp, LV_ALIGN_TOP_MID, has_rename ? 78 : 50, 296);
         lv_obj_set_ext_click_area(imp, 6);
         lv_obj_set_style_radius(imp, 17, 0);
         lv_obj_set_style_bg_color(imp, TC(SURFACE), 0);

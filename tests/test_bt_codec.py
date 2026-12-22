@@ -46,12 +46,14 @@ class TestBlueAlsaWrapper(unittest.TestCase):
                     custom_loc="opt", tx_ldac_quality=None):
         env = os.environ.copy()
         env["DISKOS_BLUEALSA_NO_KILL"] = "1"
+        env["DISKOS_BLUEALSA_EXEC_DIR"] = str(self.root / "exec_dir")
         # Custom mock roots (replace specific paths before broader prefixes)
         wrapper_script = (
             self.wrapper_copy.read_text()
             .replace("/usr/data/bin/bluealsa-custom", str(self.usr_data_bin / "bluealsa-custom"))
             .replace("/usr/data/bluealsa-custom", str(self.usr_data / "bluealsa-custom"))
             .replace("/opt/diskos/bin/bluealsa-custom", str(self.opt_bin / "bluealsa-custom"))
+            .replace("/tmp/diskos-app/bin/bluealsa-custom", str(self.root / "tmp_app_bin" / "bluealsa-custom"))
             .replace("/usr/bin/bluealsa", str(self.stock_bluealsa))
             .replace("/usr/data/bt_rx_ll", str(self.usr_data / "bt_rx_ll"))
             .replace("/usr/data/bt_rx_codec", str(self.usr_data / "bt_rx_codec"))
@@ -86,7 +88,8 @@ class TestBlueAlsaWrapper(unittest.TestCase):
             else:
                 custom_bin = self.opt_bin / "bluealsa-custom"
             custom_bin.write_text(
-                f"#!/bin/sh\nprintf 'COUNT=%d' \"$#\" > {custom_log}\n"
+                f"#!/bin/sh\nprintf 'ARGV0=%s\\n' \"$0\" > {custom_log}\n"
+                f"printf 'COUNT=%d' \"$#\" >> {custom_log}\n"
                 f"for a in \"$@\"; do printf '|%s' \"$a\" >> {custom_log}; done\n"
                 f"printf '\\nCUSTOM: %s\\n' \"$*\" >> {custom_log}\n"
             )
@@ -264,6 +267,16 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertIn("CUSTOM:", custom_out)
         self.assertIn("--codec=aptX", custom_out)
         self.assertIn("--codec=aptX-HD", custom_out)
+
+    def test_custom_bluealsa_execs_with_bluealsa_argv0(self):
+        for profile in ("a2dp-source", "a2dp-sink"):
+            args = ["-S", "--device=hci0", f"--profile={profile}"]
+            res, _, custom_out = self.run_wrapper(args, ll_enabled=False, custom_exists=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIsNotNone(custom_out)
+            argv0_line = custom_out.splitlines()[0]
+            self.assertTrue(argv0_line.startswith("ARGV0="), argv0_line)
+            self.assertEqual(os.path.basename(argv0_line[len("ARGV0="):]), "bluealsa")
 
     def test_fail_closed_when_no_executable_found(self):
         # Remove stock binary so neither exists

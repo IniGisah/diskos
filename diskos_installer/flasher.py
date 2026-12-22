@@ -19,6 +19,7 @@ import sys
 import subprocess
 import tempfile
 import threading
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -467,6 +468,11 @@ _V7_STATE_NAMES = {
 class _ProgressTailer:
     """Tail usbboot's JSONL progress file into Reporter calls without using stdout pipes."""
 
+    _MIB = 1024.0 * 1024.0
+    _LOG_BYTES_STEP = 4 * 1024 * 1024
+    _LOG_BLOCKS_STEP = 32
+    _LOG_TIME_STEP = 2.0
+
     def __init__(self, path, rep, nblocks, base_total):
         self.path = path
         self.rep = rep
@@ -477,6 +483,11 @@ class _ProgressTailer:
         self._last_state = None
         self._last_upload = False
         self._uploaded = False
+        self._stage_t0 = None
+        self._last_log_t = 0.0
+        self._last_log_val = 0
+        self._upload_t0 = None
+        self._upload_total = 0
 
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -515,21 +526,63 @@ class _ProgressTailer:
             self._handle(ev)
         return offset + nl + 1
 
+    def _should_log(self, val, total, min_delta, now):
+        if total > 0 and val >= total:
+            return val != self._last_log_val
+        if val - self._last_log_val >= min_delta:
+            return True
+        if val != self._last_log_val and (now - self._last_log_t) >= self._LOG_TIME_STEP:
+            return True
+        return False
+
     def _handle(self, ev):
+        now = time.monotonic()
         kind = ev.get("event")
         if kind == "spl_ok":
-            self.rep.status("DRAM initialized; verifying stock base")
+            self.rep.status("DRAM initialized; checking stock firmware base")
+            self.rep.log("SPL stage-1 OK: LPDDR3 DRAM initialized")
         elif kind == "upload_start":
+            total = ev.get("total", 0) or 0
             self._uploaded = False
             self._last_upload = True
+            self._upload_t0 = now
+            self._upload_total = total
+            self._last_log_t = now
+            self._last_log_val = 0
             self.rep.status("Uploading rootfs image")
-            self.rep.progress(0, ev.get("total", 1))
+            self.rep.log(f"uploading rootfs image: {total / self._MIB:.2f} MB ({total} bytes) over USB")
+            self.rep.progress(0, total or 1)
         elif kind == "upload":
-            self.rep.progress(ev.get("sent", 0), ev.get("total", 1))
+            sent = ev.get("sent", 0) or 0
+            total = ev.get("total", 0) or self._upload_total or 1
+            self.rep.progress(sent, total)
+            if sent > 0 and self._should_log(sent, total, self._LOG_BYTES_STEP, now):
+                pct = int(100 * min(sent, total) / total)
+                dt = now - (self._upload_t0 or now)
+                if dt > 0.2:
+                    rate = (sent / self._MIB) / dt
+                    self.rep.status(
+                        f"Uploading rootfs image: {sent / self._MIB:.1f} / {total / self._MIB:.1f} MB "
+                        f"({pct}%, {rate:.1f} MB/s)"
+                    )
+                else:
+                    self.rep.status(
+                        f"Uploading rootfs image: {sent / self._MIB:.1f} / {total / self._MIB:.1f} MB ({pct}%)"
+                    )
+                self._last_log_t = now
+                self._last_log_val = sent
         elif kind == "upload_done":
+            total = ev.get("total", 0) or self._upload_total or 1
+            dt = now - (self._upload_t0 or now)
+            if dt > 0.05:
+                rate = (total / self._MIB) / dt
+                self.rep.log(f"upload complete: {total / self._MIB:.2f} MB in {dt:.1f}s ({rate:.1f} MB/s)")
+            else:
+                self.rep.log(f"upload complete: {total / self._MIB:.2f} MB")
             self._uploaded = True
             self._last_state = None
-            self.rep.progress(ev.get("total", 1), ev.get("total", 1))
+            self._last_log_val = 0
+            self.rep.progress(total, total)
             self._last_upload = False
         elif kind == "step":
             st = ev.get("state")
@@ -537,13 +590,64 @@ class _ProgressTailer:
                 return
             if st != self._last_state and st in _V7_STATE_NAMES:
                 self._last_state = st
+                self._stage_t0 = now
+                self._last_log_t = now
+                self._last_log_val = 0
                 self.rep.status(_V7_STATE_NAMES[st])
+                if st == basegate.ST_SCAN:
+                    self.rep.log(
+                        f"scanning NAND mtd2 ({basegate.MTD2_BLOCKS} blocks) for factory bad blocks"
+                    )
             if st == basegate.ST_GATE:
-                self.rep.progress(ev.get("hashed", 0), self.base_total or 1)
-            elif st in (basegate.ST_IMAGE, basegate.ST_FINAL):
-                self.rep.progress(ev.get("hashed", 0), ev.get("total") or 1)
+                hashed = ev.get("hashed", 0) or 0
+                total = self.base_total or 1
+                self.rep.progress(hashed, total)
+                if hashed > 0 and self._should_log(hashed, total, self._LOG_BYTES_STEP, now):
+                    pct = int(100 * min(hashed, total) / total)
+                    self.rep.status(
+                        f"Checking stock firmware base: {hashed / self._MIB:.1f} / {total / self._MIB:.1f} MB ({pct}%)"
+                    )
+                    self._last_log_t = now
+                    self._last_log_val = hashed
+            elif st == basegate.ST_IMAGE:
+                hashed = ev.get("hashed", 0) or 0
+                total = ev.get("total") or 1
+                self.rep.progress(hashed, total)
+                if hashed > 0 and self._should_log(hashed, total, self._LOG_BYTES_STEP, now):
+                    pct = int(100 * min(hashed, total) / total)
+                    self.rep.status(
+                        f"Verifying uploaded image: {hashed / self._MIB:.1f} / {total / self._MIB:.1f} MB ({pct}%)"
+                    )
+                    self._last_log_t = now
+                    self._last_log_val = hashed
+            elif st == basegate.ST_FINAL:
+                hashed = ev.get("hashed", 0) or 0
+                total = ev.get("total") or 1
+                self.rep.progress(hashed, total)
+                if hashed > 0 and self._should_log(hashed, total, self._LOG_BYTES_STEP, now):
+                    pct = int(100 * min(hashed, total) / total)
+                    self.rep.status(
+                        f"Verifying written rootfs: {hashed / self._MIB:.1f} / {total / self._MIB:.1f} MB ({pct}%)"
+                    )
+                    self._last_log_t = now
+                    self._last_log_val = hashed
             elif st == basegate.ST_WRITE:
-                self.rep.progress(ev.get("done", 0), self.nblocks or 1)
+                done = ev.get("done", 0) or 0
+                total = self.nblocks or 1
+                self.rep.progress(done, total)
+                if done > 0 and self._should_log(done, total, self._LOG_BLOCKS_STEP, now):
+                    pct = int(100 * min(done, total) / total)
+                    written = ev.get("written", 0) or 0
+                    skipped = ev.get("skipped", 0) or 0
+                    retried = ev.get("retried", 0) or 0
+                    retry_part = f", {retried} retried" if retried > 0 else ""
+                    self.rep.status(
+                        f"Writing rootfs: {done}/{total} blocks "
+                        f"({done * 128 / 1024:.1f} / {total * 128 / 1024:.1f} MB, {pct}% - "
+                        f"{written} written, {skipped} unchanged{retry_part})"
+                    )
+                    self._last_log_t = now
+                    self._last_log_val = done
 
 
 def _flash_v7(image_path, target_ver, log_path, rep, launched, completed, expected_sha):
@@ -570,7 +674,11 @@ def _flash_v7(image_path, target_ver, log_path, rep, launched, completed, expect
         raise FlashError(
             f"image needs {nblocks} blocks but writer supports at most {desc[0]}",
             code="E124", action="rebuild the v7 writer with WR_MAX_BLOCKS covering the image")
-    rep.log(f"trimmed image payload: {nblocks} blocks ({trimmed_bytes} bytes; skipped {IMG_SIZE - trimmed_bytes} zero bytes)")
+    rep.log(
+        f"trimmed image payload: {nblocks} blocks "
+        f"({trimmed_bytes / (1024 * 1024):.2f} MB; "
+        f"skipped {(IMG_SIZE - trimmed_bytes) / (1024 * 1024):.2f} MB zero padding)"
+    )
 
     tmp = tempfile.mkdtemp(prefix="diskos-flash-")
     status_out = os.path.join(tmp, "status.bin")
@@ -645,7 +753,8 @@ def _flash_v7(image_path, target_ver, log_path, rep, launched, completed, expect
             completed[0] = True
             rep.log(f"base gate: error={st['error']} detail=0x{st['detail']:x}; Disc base seen: "
                     f"{st['matched_base'] or 'unknown'}")
-            raise BaseRefused(basegate.refusal_message_v2(st, target_ver), st)
+            raise BaseRefused(basegate.refusal_message_v2(st, target_ver), st,
+                              action=basegate.refusal_action_v2(st, target_ver))
 
         ok = (valid_hdr and st["state"] == basegate.ST_DONE
               and st["error"] == basegate.E_OK
@@ -829,7 +938,8 @@ def _flash(image_path, target_ver, log_path, rep, launched, completed):
             completed[0] = True
             rep.log(f"base gate: 0x{verdict['result']:08X} ({verdict['meaning']}); Disc base seen: "
                     f"{verdict['matched_base'] or 'unknown'}")
-            raise BaseRefused(basegate.refusal_message(verdict, target_ver), verdict)
+            raise BaseRefused(basegate.refusal_message(verdict, target_ver), verdict,
+                              action=basegate.refusal_action(verdict, target_ver))
         ok = (d["magic"] == 0x4006E006 and d["done"] == 0x55555555
               and d["result"] == 0x600DF10C and verdict["result"] == 1)
         # DONE alone is insufficient: accept only success or a known post-gate abort.

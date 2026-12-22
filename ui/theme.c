@@ -5,6 +5,7 @@
 #include "indic.h"
 #include "theme.h"
 #include "theme_kit.h"
+#include "fonts_intl.h"  /* font_pl_24: Polish letters for the 26 px header */
 #include "screens.h"   /* ui_font_cjk: the CJK-capable user-text chains (built in ui.c) */
 #include "config.h"
 #include "i18n.h"
@@ -238,9 +239,13 @@ const lv_font_t *theme_font_chain(const theme_def_t *d, int r, lv_font_t *tf, lv
        px == 22 || px == 24 || px == 28 || px == 32 || px == 36 || px == 40)
         tf->fallback = ui_font_cjk(px);
     else {
+        static lv_font_t pl_24;
+        const lv_font_t *chain = ui_font_cjk(16);
+        if(px == 26 && !pl_24.get_glyph_dsc) { pl_24 = font_pl_24; pl_24.fallback = chain; }
+        if(px == 26) chain = &pl_24;
         const lv_font_t *f = fontft_font(px);
-        if(f) { *ft = *f; ft->fallback = ui_font_cjk(16); }
-        tf->fallback = f ? ft : ui_font_cjk(16);
+        if(f) { *ft = *f; ft->fallback = chain; }
+        tf->fallback = f ? ft : chain;
     }
     return tf;
 }
@@ -309,7 +314,12 @@ void theme_init(void){
         indic_font_register(theme_font_base(text_px[i]), text_px[i]);
     int outdoor = cfg_get_int("outdoor", 0) == 1;
     g_outdoor = outdoor;
-    g_variant = (outdoor || cfg_get_int("theme_variant", 0) == 1) ? 1 : 0;
+    int sel = cfg_get_int("theme_variant", 0);
+    /* Auto: the variant for this hour once the clock is set, else the one Auto installed last */
+    int last_auto = cfg_get_int("theme_auto_variant", 0) ? 1 : 0;
+    int light = sel == THEME_VARIANT_AUTO
+              ? theme_auto_variant_at(time(NULL), last_auto) : sel == 1;
+    g_variant = (outdoor || light) ? 1 : 0;
     g_preset = cfg_get_int("theme_preset", 0);
     g_custom_on = 0;
     g_def = NULL;
@@ -333,8 +343,18 @@ void theme_init(void){
     if(g_def && g_def->texture != THEME_TEX_NONE) g_traits |= 1u << THEME_TRAIT_DOT_GRID;   /* textured screens */
     theme_fonts_install();
     theme_install_lvgl();
+    /* remember the palette Auto actually installed (not Outdoor's forced light, not a refused palette's dark) */
+    if(sel == THEME_VARIANT_AUTO && !g_outdoor &&
+       g_variant == light && g_variant != last_auto)
+        cfg_set_int("theme_auto_variant", g_variant);
 }
 int theme_variant(void){ return g_variant; }
+int theme_auto_variant_at(time_t now, int last){
+    if(now < THEME_AUTO_CLOCK_SET) return last ? 1 : 0;   /* clock not set yet: keep what Auto applied last */
+    struct tm lt;
+    if(!localtime_r(&now, &lt)) return last ? 1 : 0;
+    return lt.tm_hour >= THEME_AUTO_LIGHT_FROM && lt.tm_hour < THEME_AUTO_LIGHT_UNTIL;
+}
 int theme_outdoor(void){ return g_outdoor; }
 int theme_preset(void){ return g_preset; }
 int theme_custom_active(void){ return g_custom_on; }
@@ -626,6 +646,12 @@ const lv_font_t *theme_font_fixed(theme_font_role_t role){ return font_unsized(r
 static float lin(unsigned c){ float v = c / 255.0f; return v <= 0.03928f ? v / 12.92f : __builtin_powf((v + 0.055f) / 1.055f, 2.4f); }
 static float lum(uint32_t rgb){ return 0.2126f * lin(rgb >> 16 & 255) + 0.7152f * lin(rgb >> 8 & 255) + 0.0722f * lin(rgb & 255); }
 static float contrast(uint32_t a, uint32_t b){ float x = lum(a), y = lum(b); return x > y ? (x + 0.05f) / (y + 0.05f) : (y + 0.05f) / (x + 0.05f); }
+/* The canvas every screen root paints (theme_screen_bg) is dark when its luminance is below the point where white and
+ * black give equal contrast, sqrt(1.05 * 0.05) - 0.05 = 0.1791 (interactive Back: a light edge line on dark canvases, a
+ * soft shadow on light ones). */
+int theme_canvas_dark(void){ return lum(lv_color_to_u32(TC(CANVAS)) & 0xFFFFFFu) < 0.1791f; }
+/* The interactive Back's edge colour: a white line and glow on a dark canvas, a black shadow on a light one */
+lv_color_t theme_back_edge_color(int dark){ return dark ? lv_color_white() : lv_color_black(); }
 
 /* Text on a fill of `bg`: keep the palette's ON_ACCENT at 4.5:1 for small button labels, else
  * black or white, whichever reads better

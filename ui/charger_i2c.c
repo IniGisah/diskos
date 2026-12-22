@@ -64,8 +64,37 @@ int charger_policy_step(charger_state_t *st, const charger_cfg_t *cfg,
     return want ? 1 : 0;
 }
 
+void charger_stock_ipc_plan(int powered, int boosting, int want_charge,
+                            int reduced_ichg, int cap,
+                            charger_ipc_plan_t *out){
+    if(!out) return;
+    if(boosting || !powered){
+        out->charge_protect = 0;
+        out->pc_or_phone = 0;
+        out->suppress_aa1f = 0;
+        return;
+    }
+    if(!want_charge){
+        out->charge_protect = 0;
+        out->pc_or_phone = 1;
+        out->suppress_aa1f = 0;
+        return;
+    }
+    if(reduced_ichg && cap >= 0 && cap < 79){
+        out->charge_protect = 1;
+        out->pc_or_phone = 1;
+        out->suppress_aa1f = 1;
+        return;
+    }
+    out->charge_protect = 0;
+    out->pc_or_phone = 0;
+    out->suppress_aa1f = 0;
+}
+
 #ifndef CHARGER_CORE_ONLY
 #include "config.h"
+#include "fwcaps.h"
+#include "ipc.h"
 #include <fcntl.h>
 #include <linux/i2c-dev.h>
 #include <linux/i2c.h>
@@ -97,6 +126,18 @@ static int g_last_temp = 0;
 static charger_cfg_t g_cfg = { .limit_pct = 100, .resume_drop = 5, .temp_max_10c = 0, .reduced_ichg = 0 };
 static charger_state_t g_st = { 0 };
 static int g_cfg_loaded = 0;
+static int g_sent_cp = -1;
+static int g_sent_pop = -1;
+static unsigned g_sent_gen = 0;
+static int g_sent_gen_valid = 0;
+static int g_last_want = 1;
+static int g_suppress_aa1f = 0;
+static int g_we_set_cp = 0;
+
+static int charger_ipc_supported(void){
+    int v = fw_os_ver();
+    return v == 240 || v == 257 || v == 273;
+}
 
 static void i2c_close(void){
     if(g_i2c_fd >= 0){
@@ -142,8 +183,20 @@ static int sgm_write(uint8_t reg, uint8_t val){
     return sgm_reg_rw(I2C_SMBUS_WRITE, reg, &d);
 }
 
+static int cw2217_sysfs_ma(void){
+    FILE *f = fopen("/sys/class/power_supply/cw221X-bat/current_now", "r");
+    if(!f) return CHARGER_MA_UNAVAILABLE;
+    long cur = 0;
+    int ok = fscanf(f, "%ld", &cur) == 1;
+    fclose(f);
+    if(!ok) return CHARGER_MA_UNAVAILABLE;
+    /* Avoid legacy boolean 0/1 quirk: accept 0 or microamp magnitudes >= 500 uA */
+    if(cur == 0 || cur <= -500 || cur >= 500) return (int)(cur / 1000);
+    return CHARGER_MA_UNAVAILABLE;
+}
+
 static int cw2217_read_ma(void){
-    if(i2c_ensure() < 0) return CHARGER_MA_UNAVAILABLE;
+    if(i2c_ensure() < 0) return cw2217_sysfs_ma();
     uint8_t reg = CW2217_REG_CUR;
     uint8_t v[2] = { 0, 0 };
     struct i2c_msg m[2] = {
@@ -153,7 +206,7 @@ static int cw2217_read_ma(void){
     struct i2c_rdwr_ioctl_data d = { .msgs = m, .nmsgs = 2 };
     if(ioctl(g_i2c_fd, I2C_RDWR, &d) < 0){
         i2c_close();
-        return CHARGER_MA_UNAVAILABLE;
+        return cw2217_sysfs_ma();
     }
     return charger_cw2217_raw_to_ma(v[0], v[1]);
 }
@@ -177,6 +230,7 @@ void charger_tick(int cap, int temp_10c){
     int status = sgm_read(REG_STATUS);
     if(ctrl < 0 || status < 0){
         g_powered = 0;
+        g_suppress_aa1f = 0;
         return;
     }
 
@@ -184,23 +238,92 @@ void charger_tick(int cap, int temp_10c){
     g_powered = !boosting && ((status & PG_STAT) != 0);
 
     int chg_now = (ctrl & CHG_CONFIG) != 0;
+    int ipc_ok = charger_ipc_supported();
+    int eff_chg_now = (g_st.was_powered && g_last_want == 0 && ipc_ok) ? 0 : chg_now;
     int want = charger_policy_step(&g_st, &g_cfg, g_powered, boosting,
-                                   g_last_cap, temp_10c, chg_now);
+                                   g_last_cap, temp_10c, eff_chg_now);
+
+    int reg_ichg = -1;
+    if(!boosting) reg_ichg = sgm_read(REG_ICHG);
+
+    charger_ipc_plan_t plan;
+    charger_stock_ipc_plan(g_powered, boosting, want, g_cfg.reduced_ichg, g_last_cap, &plan);
+
+    if(ipc_ok){
+        unsigned gen = ipc_generation();
+        if(!g_sent_gen_valid || gen != g_sent_gen){
+            g_sent_gen = gen;
+            g_sent_gen_valid = 1;
+            g_sent_cp = -1;
+            g_sent_pop = -1;
+        }
+        /* Detect external resets (e.g., BT RX sending 0818000C0000 or stock re-init) */
+        if(plan.pc_or_phone == 1 && !plan.suppress_aa1f && chg_now == 1){
+            g_sent_pop = -1;
+        }
+        if(plan.suppress_aa1f && reg_ichg >= 0 && (reg_ichg & ICHG_MASK) != ICHG_REDUCED){
+            g_sent_cp = -1;
+            g_sent_pop = -1;
+        }
+
+        if(plan.charge_protect == 1){
+            /* Entering slow charge: send 0818=1 FIRST so battery_thread never hits 0x20004929 */
+            if(g_sent_pop != 1){
+                if(ipc_send_cmd("0818000C0001") == 0) g_sent_pop = 1;
+            }
+            if(g_sent_pop == 1 && g_sent_cp != 1){
+                if(ipc_send_cmd("0808000C0001") == 0){
+                    g_sent_cp = 1;
+                    g_we_set_cp = 1;
+                }
+            }
+        } else {
+            /* Clear 0808=0 FIRST (only if we set it), then apply 0818 */
+            if(g_sent_cp == 1 || g_we_set_cp){
+                if(ipc_send_cmd("0808000C0000") == 0){
+                    g_sent_cp = 0;
+                    g_we_set_cp = 0;
+                }
+            }
+            if(g_sent_pop != plan.pc_or_phone){
+                const char *cmd = plan.pc_or_phone ? "0818000C0001" : "0818000C0000";
+                if(ipc_send_cmd(cmd) == 0) g_sent_pop = plan.pc_or_phone;
+            }
+        }
+        g_suppress_aa1f = (plan.suppress_aa1f && g_sent_cp == 1 && g_sent_pop == 1) ? 1 : 0;
+    } else {
+        g_suppress_aa1f = 0;
+    }
+    g_last_want = want;
 
     if(!boosting && want != chg_now){
         uint8_t next_ctrl = want ? (uint8_t)(ctrl | CHG_CONFIG) : (uint8_t)(ctrl & ~CHG_CONFIG);
         sgm_write(REG_CTRL, next_ctrl);
     }
 
-    if(!boosting){
-        int reg_ichg = sgm_read(REG_ICHG);
-        if(reg_ichg >= 0){
-            uint8_t want_ichg = g_cfg.reduced_ichg ? ICHG_REDUCED : ICHG_NORMAL;
-            if((reg_ichg & ICHG_MASK) != want_ichg){
-                sgm_write(REG_ICHG, (uint8_t)((reg_ichg & ~ICHG_MASK) | want_ichg));
-            }
+    if(!boosting && reg_ichg >= 0){
+        uint8_t want_ichg = g_cfg.reduced_ichg ? ICHG_REDUCED : ICHG_NORMAL;
+        if((reg_ichg & ICHG_MASK) != want_ichg){
+            sgm_write(REG_ICHG, (uint8_t)((reg_ichg & ~ICHG_MASK) | want_ichg));
         }
     }
+}
+
+int charger_suppressing_aa1f(void){ return g_suppress_aa1f; }
+
+void charger_cleanup(void){
+    if(charger_ipc_supported()){
+        if(g_we_set_cp || g_sent_cp == 1){
+            ipc_send_cmd("0808000C0000");
+        }
+        if(g_sent_pop == 1){
+            ipc_send_cmd("0818000C0000");
+        }
+    }
+    g_sent_cp = 0;
+    g_sent_pop = 0;
+    g_we_set_cp = 0;
+    g_suppress_aa1f = 0;
 }
 
 void charger_reload_cfg(void){

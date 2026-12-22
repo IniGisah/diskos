@@ -15,6 +15,7 @@
 #include "theme_kit.h"
 #include "i18n.h"
 #include "btalias.h"
+#include "fwcaps.h"
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -567,13 +568,14 @@ void bt_rx_get_progress(uint32_t *out_elapsed_ms, uint32_t *out_dur_ms, int *out
 static void rx_heal_ipc_async_cb(void *arg){
     (void)arg;
     if(ui_get_source_mode() == 2){
-        ipc_send_cmd("0657000C0006");
+        ipc_send_cmd(fw_os_ver() == 273 ? "06d5000C0003" : "0657000C0006");
     }
 }
 
 /* Ensure Bluetooth Receiver daemons & HCI interface are running and healthy without thrashing. */
 static void bt_rx_stack_heal(uint64_t now_ms){
     if(atomic_load(&s_rx_op_busy) != 0) return;
+    int is_v273 = (fw_os_ver() == 273);
     uint64_t enter_ms = rx_u64_load(&s_rx_enter_ms);
     uint64_t last_hci_heal = rx_u64_load(&s_last_hci_heal_ms);
     uint64_t last_btd_heal = rx_u64_load(&s_last_btd_heal_ms);
@@ -605,8 +607,9 @@ static void bt_rx_stack_heal(uint64_t now_ms){
         /* Give mq_player's init_sink_server a short window first; if its 0ms rfkill toggle failed
          * to create/run hci0, attach brcm_patchram_plus + hci0 UP ourselves WITHOUT re-sending
          * 0657 6 so mq_player's waiting bt_sink_thread proceeds directly to bluetoothd --mode=sink. */
-        uint32_t first_delay = patchram_up ? 2200u : 1200u;
-        if(!bt_rx_should_heal(now_ms, enter_ms, last_hci_heal, first_delay, 8000, 0, bt_enabling)){
+        uint32_t first_delay = is_v273 ? 12000u : (patchram_up ? 2200u : 1200u);
+        uint32_t cooldown = is_v273 ? 15000u : 8000u;
+        if(!bt_rx_should_heal(now_ms, enter_ms, last_hci_heal, first_delay, cooldown, 0, bt_enabling)){
             return;
         }
         rx_u64_store(&s_last_hci_heal_ms, now_ms);
@@ -628,7 +631,9 @@ static void bt_rx_stack_heal(uint64_t now_ms){
         return;
     }
 
-    if(!bt_rx_should_heal(now_ms, enter_ms, last_btd_heal, 4500, 6000, 0, bt_enabling)){
+    uint32_t btd_first = is_v273 ? 12000u : 4500u;
+    uint32_t btd_cool = is_v273 ? 15000u : 6000u;
+    if(!bt_rx_should_heal(now_ms, enter_ms, last_btd_heal, btd_first, btd_cool, 0, bt_enabling)){
         return;
     }
 
@@ -648,7 +653,7 @@ static void bt_rx_stack_heal(uint64_t now_ms){
         diskos_trace("bt_rx_stack_heal: restarting bluealsa sink without interrupting bluetoothd");
         rx_bg_system(
             "killall -9 bluealsa bluealsa-custom 2>/dev/null; "
-            "BA=/opt/diskos/bin/bluealsa; [ -x /usr/data/bluealsa ] && BA=/usr/data/bluealsa; "
+            "BA=bluealsa; [ -x /opt/diskos/bin/bluealsa ] && BA=/opt/diskos/bin/bluealsa; [ -x /tmp/diskos-app/bin/bluealsa ] && BA=/tmp/diskos/bin/bluealsa; [ -x /usr/data/bluealsa ] && BA=/usr/data/bluealsa; "
             "$BA -S --device=hci0 --profile=a2dp-sink -p hfp-ag --ldac-abr --ldac-quality=standard >/dev/null 2>&1 & "
             "sleep 0.5; "
             BT_RX_ENABLE_DISCOVERY_SH);
@@ -1998,7 +2003,7 @@ static void *rx_codec_worker(void *ptr){
             "hciconfig hci0 2>/dev/null | grep -q RUNNING || exit 1; "
             "killall -9 bluealsa bluealsa-custom 2>/dev/null; "
             "sleep 0.25; "
-            "BA=/opt/diskos/bin/bluealsa; [ -x /usr/data/bluealsa ] && BA=/usr/data/bluealsa; "
+            "BA=bluealsa; [ -x /opt/diskos/bin/bluealsa ] && BA=/opt/diskos/bin/bluealsa; [ -x /tmp/diskos-app/bin/bluealsa ] && BA=/tmp/diskos/bin/bluealsa; [ -x /usr/data/bluealsa ] && BA=/usr/data/bluealsa; "
             "\"$BA\" -S --device=hci0 --profile=a2dp-sink -p hfp-ag --ldac-abr --ldac-quality=standard >/dev/null 2>&1 & "
             "i=0; while [ \"$i\" -lt 25 ]; do "
             "  bluealsa-cli list-pcms >/dev/null 2>&1 && break; "

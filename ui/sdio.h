@@ -15,6 +15,8 @@ int sd_io_allowed(void);
 /* Generation shares the admission lock. Invalidate when cached sources change.
  * Observe mount identity only off-thread; no card handles are opened here. */
 uint64_t sd_io_generation(void);
+/* UI snapshot only. Returns 0 on contention or closed admission, without probing media. */
+int sd_io_try_generation(uint64_t *generation);
 uint64_t sd_io_media_generation(void);
 void sd_io_invalidate(void);
 void sd_io_check_media(void);

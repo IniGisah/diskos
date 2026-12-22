@@ -3,6 +3,7 @@
 #include "indic.h"
 #include "rowpool.h"
 #include "screens.h"
+#include "touch_scroll.h"
 #include "i18n.h"
 #include "theme.h"
 #include "theme_kit.h"
@@ -170,6 +171,7 @@ static int plv_reload_read(void){
     if(n<0){ ui_toast("Library busy - reopen to refresh"); return 0; }
     row_pool_clear(&g_rows);
     free(g_songs); g_songs=songs;
+    touch_scroll_model_reset(g_song_list);
     lv_obj_clean(g_song_list); lv_obj_scroll_to_y(g_song_list,0,LV_ANIM_OFF);
     theme_title_text(g_title_lbl,g_name);
     g_fill_n=n; g_two_line=0; g_row_height=46;
@@ -222,7 +224,7 @@ static void play_cb(lv_event_t *e){
     if(lv_event_get_code(e)!=LV_EVENT_CLICKED) return;
     int count=mdb_playlist_count(g_pid);
     if(count < 1){ ui_toast(count<0 ? "Library busy - try again" : "Playlist is empty"); return; }
-    ui_set_workmode(0);
+    ui_set_workmode(ui_inorder_mode());       /* the saved mode, Shuffle -> Sequential */
     if(ui_play_playlist(g_pid, 1)) screen_show(SCR_NOWPLAYING);
 }
 static void shuffle_cb(lv_event_t *e){
@@ -433,7 +435,7 @@ void plview_create(lv_obj_t *root){
     lv_obj_set_style_pad_row(g_song_list, 6, 0);
     lv_obj_set_scroll_dir(g_song_list, LV_DIR_VER);
     ui_setup_scrollbar(g_song_list);
-    lv_obj_add_flag(g_song_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_song_list);
 }
 
 lv_obj_t *playlistview_scroller(void){ return g_song_list; }

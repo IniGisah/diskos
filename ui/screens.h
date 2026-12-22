@@ -33,12 +33,34 @@ int  screen_home(void);
 /* A swipe up that STARTS at or below this row (the bottom 40 px of the 360 px glass) is the Home swipe. Now Playing's
  * seek never arms from here (ui_np_seek_press). */
 #define HOME_SWIPE_Y 320
+/* The back-swipe must START on the left side of the 360px screen (and travel
+ * rightwards), so a horizontal swipe on the right side never goes back. */
+#define BACK_START_MAX_X 64    /* back-swipe must START near the left edge (iOS-style) so it
+                                * doesn't fight horizontal drift during a vertical list scroll */
 int  screen_dialog_open(void);                   /* screen_modal_open() minus the volume overlay: a real dialog, menu or panel owns touch */
 int  screen_modal_open(void);                    /* a dialog, menu or other touch-taking panel is on the top layer */
 int  screen_on_drag_control(int x, int y);       /* the point is on a slider, arc, roller or sideways scroller */
 int  screen_anim_on(void);   /* the Animations setting as the screen manager applies it */
 void screen_set_anim(int on);
 int  screen_current(void);
+/* Interactive Back / Home->Apps / Quick Settings drag (screenmgr.c). */
+int  screen_backdrag_press(int x, int y, uint32_t t_ms, int may_arm);
+int  screen_qsdrag_arm(int x, int y, uint32_t t_ms, int (*gate)(void));
+int  screen_appsdrag_arm(int x, int y, uint32_t t_ms, int (*gate)(void));
+void screen_apps_open(void);
+int  screen_backdrag_claim(int x, int y);
+int  screen_backdrag_move(int x, int y, uint32_t t_ms, int may_claim);
+int  screen_backdrag_release(int x, int y, uint32_t t_ms, int may_claim);
+void screen_backdrag_abort(void);
+int  screen_backdrag_owned(void);
+bool screen_page_moving(void);
+void screen_backdrag_frame(void);
+bool screen_backdrag_tracking_motion(void);
+int  screen_backdrag_settling(void);
+lv_obj_t *screen_backdrag_root(void);
+int32_t screen_backdrag_position(void);
+void screen_backdrag_set_gate(int (*gate)(void));
+int  screen_backdrag_probe(double *x, double *vx, int *commit, int *dark);
 void ui_toast(const char *msg);
 void ui_clock_text_ago(uint64_t age_ms, char *out, int cap);   /* time of day age_ms ago, clock format */
 void splash_start(void);
@@ -148,6 +170,8 @@ int  ui_source_switch_failed(void);
 int ui_local_playback_allowed(void);
 int ui_sd_is_held(void);
 int  ui_detect_source_mode(void);          /* M17: the ACTUAL mode from the USB gadget state (0/1/3; BT reads as 0) */
+int  ui_usb_storage_blocked_by_app_mode(void);
+void settings_return_to_stock(void);
 void npmenu_set(const track_state_t *st, int playing, const void *thumb_src);
 void npmenu_close_transients(void);   /* dismiss lv_layer_top popups on navigation */
 int ui_set_favorite(int on);    /* love/unlove the current song (0104); 0 = refused (casting), nothing sent and the caller must not flip or toast */
@@ -171,6 +195,8 @@ void lastfm_open(void);                   /* Settings -> Last.fm (SCR_LASTFM) */
 void debug_open(void);                     /* Settings -> Device -> Debug Mode (SCR_DEBUG) */
 void debug_create(lv_obj_t *root);
 void debug_serial_suspend_for_usb(void);   /* yield dev-mode serial gadget before USB DAC / USB Storage */
+int  debug_adb_active(void);               /* 1 while ADB gadget is starting, present, or bound */
+void debug_adb_teardown_sync(void);        /* stop ADB cleanly before exiting to stock UI */
 void lastfm_create(lv_obj_t *parent);
 void wifi_init_intent(void);   /* seed wifi_on intent from stock WIFI_STATUS (first run only) */
 void wifi_supervise(void);     /* keepalive: (re)start supplicant if Wi-Fi should be on but isn't */
@@ -203,6 +229,7 @@ void bt_rx_low_latency_apply(int enable);
 int  bt_rx_low_latency_enabled(void);
 const char *ui_route_mac(void);                  /* main.c: MAC the player is routed to, "" when local */
 void bt_boot_restore(void);   /* at startup: re-enable BT + arm auto-route if it was on */
+void bt_boot_off_cancel(void);/* cancel startup BT-off observer on explicit mode/power change */
 void bt_output_suspend_for_rx(const char *active_route_mac);
 void bt_output_resume_after_rx(int allow_bt_output);
 void bt_notify_player_restart(void);   /* player restarted: forget stale auto-route so the poll re-routes */
@@ -219,10 +246,14 @@ void albumwall_refresh(void);              /* rebuilt per entry from the album l
 void albumwall_wake(void);
 void albumwall_prewarm_seed(void);         /* MAIN thread: (re)start the incremental album-cover prewarm enqueue */
 void albumwall_step(int dir);              /* +1 next / -1 prev album (discrete: keys / demo) */
-void albumwall_drag_begin(int px);         /* finger down: start a continuous drag from press x */
-void albumwall_drag(int px);               /* finger move: flow follows the finger 1:1 */
-void albumwall_drag_end(void);             /* finger up: inertial fling + snap to nearest album */
+#define ALBUMWALL_DRAG_PX_PER_ALBUM 110.0
+void albumwall_drag_begin(void);           /* finger down: cancel any running fling + start dragging from current pos */
+void albumwall_drag_offset(double d_alb);  /* finger move: flow offset relative to drag start */
+void albumwall_drag_end(int64_t t_us, double v_alb); /* finger up: inertial fling + snap to nearest album */
 void albumwall_drag_cancel(void);          /* abandon a drag without a fling (tap path) */
+bool albumwall_motion_running(void);
+int32_t albumwall_motion_position(void);
+void albumwall_motion_step(int64_t t_us);
 void albumwall_scroll_rel(float d_alb);    /* rim scroll: nudge the flow by d_alb albums (continuous) */
 void albumwall_scrub_to(float norm);        /* scrub album bar to norm [0.0, 1.0] */
 void albumwall_scroll_letter_tick(void);   /* show A-Z letter popup for active album */
@@ -233,6 +264,7 @@ void albumwall_open(void);                 /* open the centred album's track lis
 const lv_font_t *ui_text_font(int px);     /* fallback-chained user-text font (14/16/18/20) */
 /* apps launcher (apps.c) + launch hook (main.c) */
 void apps_create(lv_obj_t *root);
+void apps_prepare_landing(void);
 void apps_reload(void);
 void app_launch(const char *exec);
 /* settings (master list + drill-in detail) */
@@ -293,6 +325,7 @@ int  ui_backlight_written(void);  /* the brightness ui_backlight last wrote (-1 
 unsigned ui_backlight_write_seq(void); /* counts diskOS's brightness writes */
 int  ui_backlight_take_foreign(int *dark, unsigned *seq); /* a player value a diskOS write overwrote before the poll saw
                                            * it (-1 = none); *dark = the panel was off then, *seq = diskOS's write count then */
+int  ui_inorder_mode(void);            /* the saved play mode for Play All and other in-order starts (Shuffle -> Sequential) */
 void ui_set_sleep_timer(int minutes);   /* 0 = off; pauses playback when it elapses */
 void ui_set_sleep_eoc(long target_ms, const char *path, int at_book_end);  /* pause when THAT book's position reaches target_ms (end of chapter); at_book_end=1 if the target is the file end (last/chapterless chapter) so a rollover can fulfil it */
 void ui_disarm_book_eoc(void);  /* disarm any end-of-chapter sleep; call on explicit track navigation */
@@ -326,10 +359,14 @@ void search_refresh(void);
 void ui_clock_refresh(void);
 /* IPC decode seams (frames wired in once decoded) */
 int ui_seek_to(long ms);   /* returns 0 if the seek frame was queued, -1 if the send failed */
+int ui_output_seek(long ms, unsigned gen, const track_state_t *st);
 int  ui_play_book(const char *path, long resume_ms);  /* 1 = sent */   /* play an audiobook file + resume at resume_ms (0 = start) */
 void ui_cancel_book_resume(void);                      /* end the book session (call on any explicit track change) */
 void ui_book_user_seeked(long target_ms);              /* manual seek in a book: drop pending resume, persist target_ms to the bookmark now, keep session */
 int  ui_set_volume(int vol);   /* set absolute volume 0..VOL_MAX; returns 0=queued, -1=failed */
+int  ui_maxvol_setting(void);  /* diskOS's Max Volume setting 10..VOL_MAX, or -1 if unset */
+int  ui_volume_cap(void);      /* Max Volume on current local output: VOL_MAX on BT, -1 = unknown */
+int  ui_volume_clamp(int vol); /* requested local level clamped to ui_volume_cap */
 void ui_set_workmode(int mode);
 int ui_apply_eq(int preset);
 int ui_eq_select(int preset);    /* central EQ apply+persist (eq_preset + eq_last); 0 ok, -1 send failed */
@@ -348,7 +385,7 @@ void ui_rescan_library(void);
 int ui_theme_reload_setting(const char *screen,const char *key,int previous);
 int  ui_theme_reload(const char *screen);   /* re-launch the UI to apply a theme change (main.c) */
 int  ui_play_mode_now(void);           /* the play mode the player is using (0..4), -1 unknown (main.c) */
-int  ui_queue_jump(int ord1);          /* Up Next: type-0 jump to 1-based position in the current queue (0 = sent) */
+int  ui_queue_jump(int base_id);        /* Up Next: type-0 jump to LIST_SONG_0 ID (1-based); 0 = sent, -ERANGE = invalid */
 /* play a library list (0100): list_type 0=all,2=artist,3=album,10=genre;
  * name = artist/album/genre (NULL/"" for all); pos1 = 1-based start track. */
 int  ui_play_list(int list_type, const char *name, int pos1);   /* 1 = the play was sent (else refused/failed, toasted) */
@@ -405,6 +442,7 @@ void ui_set_np_style(int vinyl);   /* 0 = cover (rounded square), 1 = vinyl (dis
 void ui_vinyl_spin(int want);      /* drive the vinyl spin from the main loop */
 int  ui_volume_panel_is(const lv_obj_t *o);   /* the volume overlay (a clickable top-layer readout, not a dialog) */
 int  ui_volume_hit(int x, int y);             /* the volume overlay is up and (x,y) lies on it */
+void ui_volume_cancel_touch(lv_indev_t *in);
 void ui_show_volume(int vol);      /* show the on-screen volume bar (auto-hides) */
 /* home */
 void home_create(lv_obj_t *root);
@@ -416,6 +454,7 @@ void home_set_weather(const char *text);
 /* weather.c */
 void weather_fetch_async(void);
 void weather_poll(lv_timer_t *t);
+void weather_wake(void);
 void weather_set_enabled(int on);   /* Settings: on/off passive weather + background fetch */
 /* Request-start hold, reason-counted (hold(1) / hold(0) must pair; unpaired release ignored). While held NO
  * weather request starts (interval, retry, reconnect, asked); a running one finishes and is applied without a
@@ -484,6 +523,13 @@ void search_set_song_click_cb(library_song_click_cb_t cb);  /* tap a search resu
 int  library_drill_context(int *list_type, char *name, int cap);
 /* step one level back within the library; 0 if already at the top menu */
 int  library_back(void);
+enum library_back_route { LIB_BACK_SCREEN, LIB_BACK_GRID, LIB_BACK_PAGE, LIB_BACK_DEEP };
+enum library_back_route library_back_route(void);
+bool library_back_preview_begin(lv_obj_t **moving, lv_obj_t **stationary);
+bool library_back_preview_valid(void);
+void library_back_preview_end(bool commit);
+int  library_grid_open(void);
+int  library_at_menu(void);
 /* the next Library entry starts at its top-level menu, as a fresh start does (Home swipe) */
 void library_reset_top(void);
 #include "art_identity.h"

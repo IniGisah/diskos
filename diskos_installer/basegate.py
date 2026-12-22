@@ -34,6 +34,10 @@ CATALOGUE = {
             "main_kernel": (4423744, "1a9484efcb64c391b23910306e867cb628af07e059d0d1ccc13e85269e030ed2"),
             "recovery_kernel": (4051008, "9561ccb7ad1bd752eb421509847760a5a88d4ccb49c8a75eb6710b1e9aaf9113"),
             "recovery_rootfs": (16527360, "73b0f8e834d36c0fae9b23f8832df59195bd0f4252a42a1afe4dd15ce0898780")},
+    "273": {"id": "v273-r18", "name": "V2.73 (recovery 18)",
+            "main_kernel": (4423744, "74c021b70d2f13c15fb0b66f98fef0e26de49b179466fb448b0a21387a6c8153"),
+            "recovery_kernel": (4051008, "9561ccb7ad1bd752eb421509847760a5a88d4ccb49c8a75eb6710b1e9aaf9113"),
+            "recovery_rootfs": (16527360, "73b0f8e834d36c0fae9b23f8832df59195bd0f4252a42a1afe4dd15ce0898780")},
 }
 PARTS = ("main_kernel", "recovery_kernel", "recovery_rootfs")
 
@@ -137,19 +141,60 @@ def read_verdict(dbg):
             "bad_positions": bad_pos}
 
 
+def refusal_upgrade_steps(have, target_ver):
+    """Numbered step-by-step instructions for resolving a base-firmware mismatch."""
+    want_short = CATALOGUE[target_ver]["name"].split(" ")[0]
+    if have and have in CATALOGUE:
+        have_short = CATALOGUE[have]["name"].split(" ")[0]
+        if int(target_ver) > int(have):
+            return (
+                f"To upgrade from {have_short} to {want_short}:\n"
+                f"1. Copy FiiO's official {want_short} update .zip to the root of your Disc's SD card.\n"
+                "2. Boot the Disc into stock FiiO UI (if diskOS is installed, switch Default UI to Stock and restart, "
+                "or use Restore stock firmware first).\n"
+                f"3. On the Disc, open Settings > System Settings > System updates and install {want_short}.\n"
+                f"4. Let {want_short} finish updating and boot once to the home screen.\n"
+                f"5. Re-enter mask-ROM mode and run this installer again with {want_short} selected.\n"
+                f"Or click Back and select {have_short} to install diskOS without upgrading."
+            )
+        return (
+            f"Your Disc is already on {have_short} (newer than {want_short}):\n"
+            "1. Click Back.\n"
+            f"2. Select {have_short} in the firmware dropdown and use the matching {have_short} .zip.\n"
+            "3. Run Install again."
+        )
+    return (
+        f"1. Copy FiiO's official {want_short} update .zip to the root of your Disc's SD card.\n"
+        "2. Install it from stock FiiO UI (Settings > System Settings > System updates) and let it boot once.\n"
+        "3. Re-enter mask-ROM mode and run this installer again."
+    )
+
+
+def refusal_action(verdict, target_ver):
+    """Structured next-step instructions for a legacy v6 BaseRefused error."""
+    if verdict.get("result") == 0xDEAD0008:
+        return refusal_upgrade_steps(verdict.get("matched_base"), target_ver)
+    return None
+
+
+def refusal_action_v2(status, target_ver):
+    """Structured next-step instructions for a v7 BaseRefused error."""
+    if status.get("error") in (E_BASE_MISMATCH, E_BASE_ECC):
+        return refusal_upgrade_steps(status.get("matched_base"), target_ver)
+    return None
+
+
 def refusal_message(verdict, target_ver):
     """Plain words for a refused flash (nothing was written)."""
     want = CATALOGUE[target_ver]["name"]
     have = verdict.get("matched_base")
     if verdict["result"] == 0xDEAD0008:
         if have:
-            return ("Nothing was written. This Disc is running %s, but the selected image is built for %s. A diskOS "
-                    "install only replaces the main system; the kernel and recovery come from FiiO's full update. "
-                    "Install FiiO's full %s update first, let it finish and boot once, then run the installer again."
-                    % (CATALOGUE[have]["name"], want, want.split(" ")[0]))
-        return ("Nothing was written. This Disc's kernel/recovery are not a FiiO release this installer knows, so it "
-                "cannot confirm the image fits. Install FiiO's full %s update first, then run the installer again."
-                % want.split(" ")[0])
+            return ("Nothing was written. This Disc is running %s, but the selected image is built for %s. "
+                    "A diskOS install only replaces the main system; the kernel and recovery come from FiiO's full update."
+                    % (CATALOGUE[have]["name"], want))
+        return ("Nothing was written. This Disc's kernel/recovery are not a FiiO release this installer knows, "
+                "so it cannot confirm the image fits.")
     if verdict["result"] == 0xDEAD000A:
         return "Nothing was written. Unplug the Disc, turn it fully off, enter boot mode again and retry."
     return "Nothing was written: %s." % verdict["meaning"]
@@ -410,13 +455,11 @@ def refusal_message_v2(status, target_ver):
     detail = status.get("detail", 0)
     if err in (E_BASE_MISMATCH, E_BASE_ECC):
         if have:
-            return ("Nothing was written. This Disc is running %s, but the selected image is built for %s. A diskOS "
-                    "install only replaces the main system; the kernel and recovery come from FiiO's full update. "
-                    "Install FiiO's full %s update first, let it finish and boot once, then run the installer again."
-                    % (CATALOGUE[have]["name"], want, want.split(" ")[0]))
-        return ("Nothing was written. This Disc's kernel/recovery are not a FiiO release this installer knows, so it "
-                "cannot confirm the image fits. Install FiiO's full %s update first, then run the installer again."
-                % want.split(" ")[0])
+            return ("Nothing was written. This Disc is running %s, but the selected image is built for %s. "
+                    "A diskOS install only replaces the main system; the kernel and recovery come from FiiO's full update."
+                    % (CATALOGUE[have]["name"], want))
+        return ("Nothing was written. This Disc's kernel/recovery are not a FiiO release this installer knows, "
+                "so it cannot confirm the image fits.")
     if err == E_NAND_ID:
         return (f"Nothing was written. Unsupported SPI-NAND chip (ID 0x{detail & 0xffff:04x}, "
                 f"no-addr 0x{(detail >> 16) & 0xffff:04x}).")

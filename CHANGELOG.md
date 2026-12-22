@@ -4,6 +4,32 @@ All notable changes to diskOS are documented here.
 
 Entries follow the Keep a Changelog format, with Added, Changed, and Fixed categories where applicable.
 
+## [1.9.0] - 2026-12-22
+
+Major release adding **FiiO Snowsky Disc V2.73** firmware support (alongside V2.09 / V2.28 / V2.40 / V2.57), selective **upstream diskOS 1.3.0** (`af51045`) updates, a **30 / 60 FPS** rendering selector with interactive touch-following scrolling and Home transition snapshot freezing, **custom PNG icons** for installed apps, **Polish (`LANG_PL`)** localization, upgraded installer progress/safety, and ADB transport across developer scripts.
+
+### Added
+
+- **Snowsky Disc V2.73 Support & App Edition** (`ui/ipc.c`, `ui/main.c`, `ui/thirdparty_apps.c`, `app_pkg/diskos-app-run`): Added V2.73 `a202` / `06d5` IPC support, key-based Now Playing reply parsing with invalid-state refusal, format reset on track change, mode-switching fixes, storage guard, and safe App Edition launcher.
+- **30 / 60 FPS Selector & Smooth Touch/Motion Pipeline** (`ui/motion.c`, `ui/touch_scroll.c`, `ui/disc_touch.c`, `ui/frame_clock.c`, `ui/frame_trace.c`, `ui/fb_pan.c`, `ui/screenmgr.c`, `ui/lv_conf.h`): Added interactive touch-following scrolling, frame-pacing and trace diagnostics, `LV_USE_SNAPSHOT 1` backdrop freezing for smooth Home → Library/Player transitions at 60 FPS, and a user-selectable 30/60 FPS mode (30 FPS targeted for lower battery draw).
+- **Custom PNG App Icons & Removal Hint** (`ui/apps.c`, `ui/thirdparty_apps.c`): Decodes `icon=` or `<dir>/icon.png` via `custom_still_load()` with a 48×48 alpha-weighted box downscaler and fallback glyphs, handles long-press cleanly via `LV_EVENT_SHORT_CLICKED`, and displays `"Long press an app to remove"`.
+- **Polish Localization (`LANG_PL`)** (`ui/i18n.h`, `ui/i18n/strings.tsv`, `ui/i18n_tables.c`, `ui/tools/generate_i18n.py`, `ui/fonts_intl.h`, `ui/font_pl_*.c`): Added `LANG_PL` at the end of `i18n_lang_t` (preserving saved config indices), regenerated translation tables, added `N_()` marker macro, and bundled `font_pl_{12,22,24,28,32}`.
+- **Selective Upstream diskOS 1.3.0 Sync** (`ui/`): Added Ogg artwork, ReplayGain, MaxVol, Song Info diagnostics, `wifiscan` module, and updated `albumwall`, `art`, `autoeq`, `books`, `charger_i2c`, `debug_ui`, `eqcustom`, `folderbrowser`, `library`, `lyrics`, `musicdb`, `playlistview`, `rowpool`, `scanner`, `search`, `settings`, `theme`, `upnext`, `weather`, and `wifi`.
+- **Installer Upgrade Steps & Verbose Progress** (`diskos_installer/basegate.py`, `diskos_installer/flasher.py`, `diskos_installer/gui.py`, `tests/test_flasher_v7.py`): Added firmware upgrade-path steps (e.g., V2.57 → V2.73), verbose MB/percentage progress output during flashing, and marked `E320` as `nothing_written` pre-write safe.
+- **ADB Support Across Dev & OTA Scripts** (`tools/diskos-deploy.sh`, `tools/diskos-ota-push.sh`, `tools/diskos-shot.sh`, `tools/diskos-touch.sh`, `tools/README.md`): Added `--adb` transport support across developer scripts and mirrored the 6 companion deploy components in `diskos-ota-push.sh` without modifying the signed `mq_ui` OTA bundle.
+- **Host Unit Tests** (`ui/tests/motion_test.c`, `ui/tests/thirdparty_apps_test.c`, `ui/tests/v130_test.c`, `ui/tests/wifiscan_test.c`, `ui/tests/autoeq_test.c`, `ui/tests/charger_test.c`): Expanded C unit tests alongside updated Python test suites (`tests/test_bt_codec.py`, `tests/test_flasher_v7.py`).
+
+### Changed
+
+- **Payload & Boot Hardening** (`payload/diskos-rmguard`, `payload/diskos-verify.sh`, `payload/S97diskos_install`, `payload/diskos-artdec`, `payload/mq_ui`, `payload/mq_ui.manifest`): Updated payload verification/recovery scripts and refreshed `payload/mq_ui` (MD5 `0e884c00808433bde7dde92de726c091`, SHA-256 `a508ee49c12090463ac2b4e90b80a78ec4ecd0fb8e87d461bacae8349fc379d3`).
+- **Version Bump to 1.9.0** (`ui/version.h`, `diskos_installer/__init__.py`, `README.md`, `docs/`): Bumped release version to `1.9.0` and updated docs to reflect upstream `1.3.0` and stock `V2.73` support.
+
+### Fixed
+
+- **Bluetooth `bluealsa` Wrapper Cleanup & App Edition Lookup** (`payload/bluealsa`, `app_pkg/diskos-app-run`, `tests/test_bt_codec.py`): Scans `/proc/*/exe` for lingering `bluealsa`/`bluealsa-custom` processes, checks `/tmp/diskos-app/bin/bluealsa-custom`, execs custom binary via `/tmp/.diskos-bluealsa/bluealsa` symlink, and cleans up `/tmp/.diskos-bluealsa` on exit.
+- **Reliability Guards** (`ddb4fc0`): Ported Bluetooth boot-off guard, `udhcpc` FIFO handling, SD read-only remount protection, and V2.73 UI-only boot recovery.
+- **V2.73 Hot-Reload Deploy Fallback** (`tools/diskos-deploy.sh`): Clears volatile `/tmp/.diskos_run` before bouncing `mq_player` so dev deploys run `/usr/data/mq_ui` instead of silently falling back to the older flashed `/opt/diskos/mq_ui`.
+
 ## [1.8.0] - 2026-12-16
 
 Feature release adding hardware SGM41513/CW2217 battery charge control and live mA telemetry, AutoEQ `.txt` import with per-device Bluetooth and per-jack wired EQ profiles, 3.5mm/4.4mm jack detection, manual internet NTP clock sync, idle power optimizations for Wi-Fi/BT/exFAT scanning, and updated hardware/RE documentation. Incorporates SGM41513/CW2217 register research, AutoEQ parsing conventions, and exFAT `d_type` scanning ideas from [olegantonyan/discfw](https://github.com/olegantonyan/discfw) (GPL-3.0-or-later), verified against live V2.57 hardware. The mask-ROM NAND flasher writer (`flash/writer/`) is adapted from discfw's `flasher-app/writer/`; see `NOTICE.md`.
