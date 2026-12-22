@@ -132,7 +132,7 @@ def error_info(msg, info=None, flashing=False):
         or (flashing and not code) or ("[F000]" in message and action != errors.RECOVERABLE)
     if unknown and not waits:
         action = wait + (f" {action}" if action else "")
-    safe = bool(info.get("pre_launch")) or bool(code and code[0] == "E" and code[1] in "12")
+    safe = bool(info.get("pre_launch")) or code == "E320" or bool(code and code[0] == "E" and code[1] in "12")
     return {"code": code, "message": message, "action": action, "unknown": unknown,
             "nothing_written": safe and not unknown}
 
@@ -1600,6 +1600,9 @@ class App:
                     txt += f" - about {math.ceil(left / 60)} min left (estimate)"
                 else:
                     txt += f" - longer than the usual {int(exp // 60)} minutes; keep waiting"
+            elif self._progress and self._progress[1] > 0:
+                c, t = self._progress
+                txt += f" - {int(100 * min(c, t) / t)}%"
             return txt
         secs = int(now - self.start_time)
         txt = f"elapsed {secs // 60}m{secs % 60:02d}s"

@@ -290,6 +290,59 @@ class FlasherV7Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             flash_child.validate_command(cmd[:-1] + ["not-a-number"])
 
+    def test_refusal_upgrade_steps(self):
+        st_old = {"error": basegate.E_BASE_MISMATCH, "matched_base": "257"}
+        steps = basegate.refusal_action_v2(st_old, "273")
+        self.assertIn("To upgrade from V2.57 to V2.73:", steps)
+        for n in ("1.", "2.", "3.", "4.", "5."):
+            self.assertIn(n, steps)
+        self.assertIn("select V2.57", steps)
+
+        st_new = {"error": basegate.E_BASE_MISMATCH, "matched_base": "273"}
+        steps_down = basegate.refusal_action_v2(st_new, "257")
+        self.assertIn("already on V2.73", steps_down)
+        self.assertIn("Select V2.73", steps_down)
+
+        st_unk = {"error": basegate.E_BASE_MISMATCH, "matched_base": None}
+        steps_unk = basegate.refusal_action_v2(st_unk, "273")
+        self.assertIn("official V2.73 update .zip", steps_unk)
+
+        legacy = {"result": 0xDEAD0008, "matched_base": "240"}
+        self.assertIn("To upgrade from V2.40 to V2.73:", basegate.refusal_action(legacy, "273"))
+
+    def test_progress_tailer_verbose_mb_and_blocks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prog_p = Path(tmp) / "progress.jsonl"
+            rep = QueueReporter(queue.Queue())
+            total_b = 64 * 131072  # 8.0 MiB
+            tailer = flasher._ProgressTailer(str(prog_p), rep, 64, 24 * 1024 * 1024)
+            events = [
+                {"event": "spl_ok", "stage": 9},
+                {"event": "step", "state": basegate.ST_GATE, "hashed": 12 * 1024 * 1024, "total": 24 * 1024 * 1024},
+                {"event": "upload_start", "total": total_b},
+                {"event": "upload", "sent": 4 * 1024 * 1024, "total": total_b},
+                {"event": "upload_done", "sent": total_b, "total": total_b},
+                {"event": "step", "state": basegate.ST_IMAGE, "hashed": 4 * 1024 * 1024, "total": total_b},
+                {"event": "step", "state": basegate.ST_SCAN},
+                {"event": "step", "state": basegate.ST_WRITE, "done": 32, "written": 20, "skipped": 12, "retried": 1},
+                {"event": "step", "state": basegate.ST_FINAL, "hashed": total_b, "total": total_b},
+            ]
+            prog_p.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+            tailer._drain_once(0)
+            q_events = list(rep.q.queue)
+            statuses = [e[1]["message"] for e in q_events if e[0] == "status"]
+            logs = [e[1]["line"] for e in q_events if e[0] == "log"]
+            self.assertIn("Uploading rootfs image", statuses)
+            self.assertIn("Verifying uploaded image", statuses)
+            self.assertIn("Writing rootfs", statuses)
+            self.assertTrue(any("12.0 / 24.0 MB" in s for s in statuses))
+            self.assertTrue(any("4.0 / 8.0 MB" in s and "Uploading rootfs image:" in s for s in statuses))
+            self.assertTrue(any("32/64 blocks" in s and "20 written, 12 unchanged, 1 retried" in s for s in statuses))
+            self.assertTrue(any("Verifying written rootfs: 8.0 / 8.0 MB (100%)" in s for s in statuses))
+            self.assertTrue(any("SPL stage-1 OK" in l for l in logs))
+            self.assertTrue(any("upload complete: 8.00 MB" in l for l in logs))
+            self.assertTrue(any("scanning NAND mtd2" in l for l in logs))
+
 
 if __name__ == "__main__":
     unittest.main()
