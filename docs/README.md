@@ -15,7 +15,7 @@
 
 ---
 
-Welcome to the diskOS documentation directory for **v1.8.0** (maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), rebased on upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.2.3). This index categorizes the guides, technical architecture documents, reverse-engineering catalogues, and reference manuals across the project.
+Welcome to the diskOS documentation directory for **v1.9.0** (maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized selectively with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.0). This index categorizes the guides, technical architecture documents, reverse-engineering catalogues, and reference manuals across the project.
 
 ## Document Directory
 
@@ -56,7 +56,8 @@ Welcome to the diskOS documentation directory for **v1.8.0** (maintained at [Ini
 
 | Document | Description | Status |
 |---|---|---|
-| [**Release Notes v1.8.0**](RELEASE_NOTES_1.8.0.md) | SGM41513/CW2217 charge control & live mA, AutoEQ `.txt` importer, per-device/per-jack EQ, 3.5mm/4.4mm jack detection, manual NTP sync, and power/scan optimizations. | **Current** |
+| [**Release Notes v1.9.0**](RELEASE_NOTES_1.9.0.md) | Snowsky Disc V2.73 support, selective upstream 1.3.0 sync, 30/60 FPS selector, smooth touch/motion scrolling, custom PNG app icons, Polish (`LANG_PL`), installer v1.9.0, and ADB dev tooling. | **Current** |
+| [**Release Notes v1.8.0**](RELEASE_NOTES_1.8.0.md) | SGM41513/CW2217 charge control & live mA, AutoEQ `.txt` importer, per-device/per-jack EQ, 3.5mm/4.4mm jack detection, manual NTP sync, and power/scan optimizations. | Historical |
 | [**Release Notes v1.6-custom**](RELEASE_NOTES_1.6_CUSTOM.md) | Track artwork thumbnails across song lists, BT receiver device management, live codec picker dialog, USB DAC host mode unblocking, and circular display polish. | Historical |
 | [**Release Notes v1.5-custom**](RELEASE_NOTES_1.5_CUSTOM.md) | Custom fork rebase onto upstream v1.2.2, Web UI daemon, Mode Lockdown screens, full BT codec suite, sleep/wake stability, and safe shutdown. | Historical |
 | [**Release Notes v1.2.2**](RELEASE_NOTES_1.2.2.md) | Upstream v1.2.2 features: Beam to Cast/AirPlay, AirPlay Receiving, custom image screensavers, and network device renaming. | Upstream Baseline |

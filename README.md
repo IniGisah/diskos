@@ -8,8 +8,8 @@
 ### A custom round-screen interface and firmware for the FiiO Snowsky Disc
 
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-3D424B?style=flat-square)](docs/INSTALL.md#host-support)
-[![Release](https://img.shields.io/badge/release-v1.8.0-blue?style=flat-square)](CHANGELOG.md)
-[![Upstream](https://img.shields.io/badge/upstream-diskOS%201.2.3-green?style=flat-square)](https://github.com/b0hemia/diskos)
+[![Release](https://img.shields.io/badge/release-v1.9.0-blue?style=flat-square)](CHANGELOG.md)
+[![Upstream](https://img.shields.io/badge/upstream-diskOS%201.3.0-green?style=flat-square)](https://github.com/b0hemia/diskos)
 [![Device](https://img.shields.io/badge/device-FiiO%20Snowsky%20Disc-E06C75?style=flat-square)](docs/HARDWARE.md)
 [![Firmware](https://img.shields.io/badge/stock%20firmware-V2.09%20%7C%20V2.28%20%7C%20V2.40%20%7C%20V2.57%20%7C%20V2.73-4E9A06?style=flat-square)](docs/INSTALL.md#requirements)
 [![Docs](https://img.shields.io/badge/docs-complete-informational?style=flat-square)](docs/README.md)
@@ -25,7 +25,7 @@
 
 ## Overview
 
-**diskOS** is a custom user interface and firmware patch engineered specifically for the **FiiO Snowsky Disc** (Ingenic X2000 MIPS SoC). This repository is a customized fork maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.2.3. It replaces the stock interface with a bespoke, themeable UI tailored to the player's 360×360 circular display, while retaining FiiO's low-level audio engine, hardware decoders, and dual-CS43131 balanced DAC routing for bit-perfect local playback.
+**diskOS** is a custom user interface and firmware patch engineered specifically for the **FiiO Snowsky Disc** (Ingenic X2000 MIPS SoC). This repository is a customized fork maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized selectively with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.0. It replaces the stock interface with a bespoke, themeable UI tailored to the player's 360×360 circular display, while retaining FiiO's low-level audio engine, hardware decoders, and dual-CS43131 balanced DAC routing for bit-perfect local playback.
 
 The installer builds the system image locally on your host computer using an official FiiO firmware archive. It preserves existing music files and user data on the MicroSD card, retains dual-boot access to the stock interface, and incorporates hardware-level recovery protections.
 
@@ -34,7 +34,14 @@ The installer builds the system image locally on your host computer using an off
 
 ## Differences from Upstream
 
-This fork builds upon upstream [b0hemia/diskos v1.2.3](https://github.com/b0hemia/diskos), preserving all upstream capabilities (low-battery safe turn-off countdown, sort tags, WAV tags, Gurmukhi/Devanagari/Urdu/Hebrew text shaping, 4 GiB shared cover cache, Beam to Cast/AirPlay, AirPlay Receiving, custom image screensavers, and network device renaming) while introducing significant enhancements to audio routing, Bluetooth workflows, wireless management, power stability, and round-screen ergonomics:
+This fork builds upon upstream [b0hemia/diskos v1.3.0](https://github.com/b0hemia/diskos), preserving all upstream capabilities (Snowsky Disc V2.73 support, third-party apps, low-battery safe turn-off countdown, sort tags, WAV tags, Gurmukhi/Devanagari/Urdu/Hebrew text shaping, 4 GiB shared cover cache, Beam to Cast/AirPlay, AirPlay Receiving, custom image screensavers, and network device renaming) while introducing significant enhancements to audio routing, Bluetooth workflows, wireless management, power stability, and round-screen ergonomics:
+
+### V2.73 Support, 60 FPS Motion & Custom App Icons (v1.9.0)
+- **FiiO Snowsky Disc V2.73 & App Edition**: Full V2.73 IPC (`a202` / `06d5`) compatibility, key-based Now Playing parsing with state validation, mode switching fixes, and safe App Edition launching.
+- **30 / 60 FPS Selector & Smooth Touch Motion**: Added a 30/60 FPS toggle (30 FPS saves battery), interactive touch-following scrolling (`motion`, `touch_scroll`, `disc_touch`), frame clock/trace diagnostics, and `LV_USE_SNAPSHOT` backdrop freezing for smooth Home → Library/Player transitions.
+- **Custom PNG App Icons**: Installed third-party and homebrew apps load `icon=` / `icon.png` artwork (48×48 alpha-weighted downscale) with fallback glyphs, plus a `"Long press an app to remove"` hint and short-click launch fix.
+- **Selective Upstream v1.3.0 Sync**: Ogg artwork support, ReplayGain, MaxVol, Song Info diagnostics, Polish (`LANG_PL`) localization with dedicated `font_pl_*` glyphs, AutoEQ/charger/Wi-Fi/library/musicdb/lyrics/weather updates, and payload hardening.
+- **Reliability, Installer & ADB Tooling**: BT boot-off guard, `udhcpc` FIFO fix, SD read-only remount protection, V2.73 UI-only boot recovery, hardened `bluealsa` wrapper cleanup, upgrade-path steps with verbose MB/% progress and `E320` pre-write safety, and `--adb` support across developer scripts.
 
 ### Hardware Power Control, AutoEQ & Jack Detection (v1.8.0)
 - **SGM41513 & CW2217 Hardware Battery Control**: Direct I2C charger limit control (`60%` / `80%` / `85%` / `90%` / `95%` / `Off` with 5% hysteresis, **Charge to 100% Once**, charge current limit, and battery temperature cutoff on `i2c-2` `0x1a`) plus CW2217 (`i2c-2` `0x64`) live signed `mA` telemetry in Battery Usage History and Device Info.
