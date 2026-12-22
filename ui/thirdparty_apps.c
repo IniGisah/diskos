@@ -355,9 +355,10 @@ int tp_parse_manifest_dir(const char *app_dir, tp_manifest_t *out, char *err, si
         const char *base = strrchr(canon_dir, '/');
         snprintf(out->name, sizeof out->name, "%s", (base && base[1]) ? base + 1 : out->executable);
     }
-    if(icon_rel[0] && tp_safe_filename(icon_rel)){
+    const char *icon_pick = icon_rel[0] ? icon_rel : "icon.png";
+    if(tp_safe_filename(icon_pick)){
         char raw_icon[PATH_MAX + TP_NAME_MAX + 4];
-        int il = snprintf(raw_icon, sizeof raw_icon, "%s/%s", canon_dir, icon_rel);
+        int il = snprintf(raw_icon, sizeof raw_icon, "%s/%s", canon_dir, icon_pick);
         if(il > 0 && (size_t)il < sizeof out->icon_src && validate_png_header(raw_icon, 180, 180)){
             memcpy(out->icon_src, raw_icon, (size_t)il + 1);
         }
