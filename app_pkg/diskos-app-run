@@ -48,9 +48,9 @@ cleanup() {
     [ -n "$PID_PLAYER" ] && kill -KILL "$PID_PLAYER" 2>/dev/null
     # Never killall mq_player or mq_ui: V2.73 runs us under a parent `mq_player --app`
     # supervisor with PR_SET_PDEATHSIG=SIGKILL.
-    killall -9 diskos-webd diskos-avrcpd bluealsa-custom 2>/dev/null
+    killall -9 diskos-webd diskos-avrcpd bluealsa-custom bluealsa 2>/dev/null
     /bin/busybox rm -f "$EXIT_FLAG" "$LAUNCH_STATUS" 2>/dev/null
-    /bin/busybox rm -rf "$STAGE" 2>/dev/null
+    /bin/busybox rm -rf "$STAGE" /tmp/.diskos-bluealsa 2>/dev/null
 }
 
 if [ "${1:-}" != "--staged" ]; then
