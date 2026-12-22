@@ -31,10 +31,11 @@ options.add_argument("--enable-windows-flash", action="store_true")
 options.add_argument("--source-commit", default="")
 capability = options.parse_args()
 if capability.enable_windows_flash and (
-        not platform_probe.windows_native_runtime() or __version__ != "1.8.0"
+        not platform_probe.windows_native_runtime()
+        or not re.fullmatch(r"\d+\.\d+\.\d+", __version__)
         or not re.fullmatch(r"[0-9a-f]{40}", capability.source_commit)):
     raise SystemExit("REFUSING to enable Windows flash: native x64 Windows CPython, "
-                     "version 1.8.0 and a full source commit SHA are required")
+                     "a release version (X.Y.Z) and a full source commit SHA are required")
 
 if capability.enable_windows_flash:
     def repository_git(*args):
