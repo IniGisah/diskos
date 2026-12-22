@@ -7,6 +7,8 @@
 #include "theme.h"
 #include "theme_kit.h"
 #include "lvgl/lvgl.h"
+#include "lvgl/src/indev/lv_indev_private.h"
+#include "lvgl/src/misc/lv_text_private.h"
 #include "art.h"
 #include "netart.h"
 #include "ipc.h"
@@ -31,6 +33,7 @@
 #include "anim.h"
 #include "fonts_intl.h"   /* Cyrillic/Greek/Latin-ext fallback (issue #3) */
 #include "fontft.h"
+#include "hb.h"
 int screen_figure_number(int which);
 int ui_screen_backlight_on(void);
 
@@ -185,6 +188,8 @@ static int np_identity_current(const np_identity *id){
 static int g_seek_sx, g_seek_sy;   /* seek gesture press origin */
 static int g_seek_cand;            /* press landed on the ring band (seek candidate) */
 static int g_seek_on;              /* seek confirmed & actively scrubbing */
+enum { SEEK_RING_NONE, SEEK_RING_PENDING, SEEK_RING_DRAG };
+static int g_seek_ring_press;      /* direct press on the drawn progress arc */
 
 static void mmss(long ms, char *buf, size_t len)
 {
@@ -432,6 +437,26 @@ static double seek_rel_angle(int x, int y){
     while(rel >= 360.0) rel -= 360.0;
     return rel;   /* degrees from the start of the sweep, clockwise */
 }
+static bool seek_hits_ring(int x, int y, bool in_sweep){
+    int outer = RING_R;
+    int inner = outer - lv_obj_get_style_arc_width(ring, LV_PART_MAIN);
+    inner--;                      /* include the antialiased edge of the stroke */
+    outer++;
+    int dx = x - RING_CX, dy = y - RING_CY;
+    int dist_sq = dx*dx + dy*dy;
+    if(in_sweep && dist_sq >= inner*inner && dist_sq <= outer*outer) return true;
+    if(lv_obj_get_style_bg_opa(ring, LV_PART_KNOB) == LV_OPA_TRANSP) return false;
+
+    /* The visible thumb extends past the stroke on both sides. */
+    int half_width = lv_obj_get_style_arc_width(ring, LV_PART_INDICATOR) / 2;
+    int radius = RING_R - half_width;
+    int angle = lv_arc_get_rotation(ring) + (int)lv_arc_get_angle_end(ring) +
+                lv_arc_get_knob_offset(ring);
+    dx -= (radius * lv_trigo_sin(angle + 90)) >> LV_TRIGO_SHIFT;
+    dy -= (radius * lv_trigo_sin(angle)) >> LV_TRIGO_SHIFT;
+    int thumb_radius = half_width + lv_obj_get_style_pad_left(ring, LV_PART_KNOB);
+    return dx*dx + dy*dy <= thumb_radius*thumb_radius;
+}
 static int32_t seek_pt_to_value(int x, int y){
     if(g_seek_bar){
         lv_area_t a; lv_obj_get_coords(g_seek_bar, &a);
@@ -449,19 +474,22 @@ static int32_t seek_pt_to_value(int x, int y){
 
 /* press: returns 1 if this touch could be a seek (and arms the recognizer) */
 int ui_np_seek_press(int x, int y){
-    g_seek_cand = 0; g_seek_on = 0; g_scrubbing = 0;   /* also clears a stuck scrub from a missed release */
+    ui_np_seek_cancel();   /* also clears a stuck scrub from a missed release */
     lv_point_t p = { .x = x, .y = y };
     if(btn_beam && !lv_obj_has_flag(btn_beam, LV_OBJ_FLAG_HIDDEN) &&
        lv_obj_hit_test(btn_beam, &p)) return 0;
     if(btn_mode && !lv_obj_has_flag(btn_mode, LV_OBJ_FLAG_HIDDEN) &&
        lv_obj_hit_test(btn_mode, &p)) return 0;
-    if(y < 40) return 0;                          /* top drawer zone */
     if(y >= HOME_SWIPE_Y) return 0;               /* bottom edge band: the Home swipe starts here, never a seek */
     if(ui_receiver_active()) return 0;                                    /* nothing to seek */
     if(g_track_dur <= 0 && g_seek_available) return 0;
-    if(!seek_on_band(x, y, 34)) return 0;         /* not on the ring (grab band) */
-    if(g_seek_bar){ if(x < 64) return 0; }        /* line seek: a touch from the left edge stays a back swipe */
-    else if(seek_rel_angle(x, y) > ARC_SWEEP) return 0;/* in the bottom gap (transport buttons), not the arc */
+    if(g_seek_bar){
+        if(y < 40 || x < 64 || !seek_on_band(x, y, 34)) return 0;
+    } else {
+        bool in_sweep = seek_rel_angle(x, y) <= ARC_SWEEP;
+        if(seek_hits_ring(x, y, in_sweep)) g_seek_ring_press = SEEK_RING_PENDING;
+        else if(!in_sweep || y < 40 || !seek_on_band(x, y, 34)) return 0;
+    }
     g_seek_sx = x; g_seek_sy = y; g_seek_cand = 1;
     g_seek_blocked = !g_seek_available || !np_identity_current(&g_np_identity);
     g_scrub_identity = g_np_identity;
@@ -475,17 +503,25 @@ int ui_np_seek_move(int x, int y){
     if(!np_identity_current(&g_scrub_identity)){
         g_seek_blocked = 1; g_seek_on = g_scrubbing = 0;
     }
-    if(g_seek_blocked) return 1;
     int dx = x - g_seek_sx, dy = y - g_seek_sy;
     int adx = dx<0?-dx:dx, ady = dy<0?-dy:dy;
-    if(!seek_on_band(x, y, 48)){                   /* wandered off the ring -> a nav swipe */
+    if(g_seek_ring_press == SEEK_RING_PENDING && g_seek_sy < 40 && dy > 2 * adx &&
+       dy >= LV_MIN(26, ui_get_swipe_thresh())){
+        ui_np_seek_cancel();  /* let the touch loop apply its usual shade threshold and timing */
+        return 0;
+    }
+    /* A blocked top-edge ring press can still yield to the shade. */
+    if(g_seek_blocked) return g_seek_ring_press != SEEK_RING_PENDING || g_seek_sy >= 40;
+    if(!seek_on_band(x, y, 48)){                   /* wandered off the band -> cancel scrubbing */
         if(g_seek_on){ g_seek_on = 0; g_scrubbing = 0; seek_show(shown_progress); }
+        if(g_seek_ring_press == SEEK_RING_PENDING) g_seek_ring_press = SEEK_RING_NONE;
         g_seek_cand = 0; return 0;
     }
     if(!g_seek_on){
         if(adx < 26 && ady < 26) return 0;            /* not enough travel to classify; hold the arc */
-        if(!g_seek_bar && adx > ady*2){ g_seek_cand = 0; return 0; } /* ring: straight horizontal -> nav swipe (top-of-arc is ambiguous; bias to no-glitch); a line seek IS horizontal */
+        if(!g_seek_bar && !g_seek_ring_press && adx > ady*2){ g_seek_cand = 0; return 0; }
         g_seek_on = 1; g_scrubbing = 1;               /* confirmed: a deliberate ring drag */
+        if(!g_seek_bar) g_seek_ring_press = SEEK_RING_DRAG;
     }
     int32_t v = seek_pt_to_value(x, y);
     seek_show(v);
@@ -518,16 +554,17 @@ void ui_np_seek_refused(void){
  * dragged spot until the next progress tick repaints the played position (the same as the wander-off path in
  * ui_np_seek_move); there is no cheap exact source for the played value here, so the shown value is left alone. */
 void ui_np_seek_cancel(void){
-    g_seek_cand = 0; g_seek_on = 0; g_scrubbing = 0;
+    g_seek_cand = 0; g_seek_on = 0; g_scrubbing = 0; g_seek_ring_press = SEEK_RING_NONE;
 }
 /* release: commit the seek if one was active. returns 1 if it consumed the gesture */
 int ui_np_seek_release(int x, int y){
     (void)x; (void)y;
     if(g_seek_cand && (g_seek_blocked || !np_identity_current(&g_scrub_identity))){
-        g_seek_cand = g_seek_on = g_scrubbing = g_seek_blocked = 0;
+        ui_np_seek_cancel();
+        g_seek_blocked = 0;
         return 1;
     }
-    int consumed = 0;
+    int consumed = g_seek_ring_press != SEEK_RING_NONE;
     if(g_seek_on && g_track_dur > 0){
         int32_t v = g_seek_shown;
         long lo = g_scrub_lo, hi = g_scrub_hi;   /* the window latched at drag start */
@@ -2925,6 +2962,11 @@ static lv_font_t s_ft[41], s_font[41], s_intl[41];
 static const lv_font_t *ui_intl_font(int px)
 {
     switch(px) {
+    case 12: return &font_pl_12;
+    case 22: return &font_pl_22;
+    case 24: return &font_pl_24;
+    case 28: return &font_pl_28;
+    case 32: return &font_pl_32;
     case 14: return &font_intl_14;
     case 16: return &font_intl_16;
     case 18: return &font_intl_18;
@@ -4617,6 +4659,71 @@ void ui_record_play(const track_state_t *st)
     }
 }
 
+static int header_cluster_extender(hb_unicode_funcs_t *uc, uint32_t c){
+    hb_unicode_general_category_t category = hb_unicode_general_category(uc, c);
+    return category == HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK ||
+           category == HB_UNICODE_GENERAL_CATEGORY_SPACING_MARK ||
+           category == HB_UNICODE_GENERAL_CATEGORY_ENCLOSING_MARK ||
+           c == 0x0e33 || c == 0x0eb3 || c == 0xff9e || c == 0xff9f ||
+           c == 0x200c || c == 0x200d;
+}
+static int header_cluster_boundary(const char *s, size_t i, const lv_font_t *font){
+    if(!indic_boundary(s, i, font)) return 0;
+    if(!s[i]) return 1;
+    uint32_t before = (uint32_t)i, after = (uint32_t)i;
+    uint32_t prev = lv_text_encoded_prev(s, &before), next = lv_text_encoded_next(s, &after);
+    hb_unicode_funcs_t *uc = hb_unicode_funcs_get_default();
+    return !header_cluster_extender(uc, next) && prev != 0x200d &&
+           hb_unicode_combining_class(uc, prev) != HB_UNICODE_COMBINING_CLASS_VIRAMA;
+}
+static bool album_line_fits(const char *text, const lv_font_t *font, int tracking, int width){
+    lv_point_t size;
+    indic_text_get_size(&size, text, font, tracking, 0, LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+    return size.x <= width;
+}
+static void album_fit_queue(char *line, size_t cap, const char *name, const char *suffix, const char *position){
+    lv_obj_update_layout(album);
+    int width = lv_obj_get_content_width(album);
+    const lv_font_t *font = lv_obj_get_style_text_font(album, LV_PART_MAIN);
+    int tracking = lv_obj_get_style_text_letter_space(album, LV_PART_MAIN);
+    size_t end = strcspn(name, "\r\n");
+    if(!name[end] && album_line_fits(line, font, tracking, width)) return;
+
+    size_t lo = 1, hi = end, best = 0;
+    while(lo <= hi){
+        size_t mid = lo + (hi - lo) / 2;
+        size_t cut = mid;
+        while(cut && !header_cluster_boundary(name, cut, font)) cut--;
+        while(cut && name[cut - 1] == ' ') cut--;
+        snprintf(line, cap, "%.*s...%s", (int)cut, name, suffix);
+        if(album_line_fits(line, font, tracking, width)){
+            best = cut;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    if(best) snprintf(line, cap, "%.*s...%s", (int)best, name, suffix);
+    else copy_cstr(line, cap, position);
+}
+static void album_queue_position(const char *position){
+    if(!ui_label_input_changed(album_pos, position)) return;
+    lv_obj_update_layout(album_pos);
+    int width = lv_obj_get_content_width(album_pos);
+    const lv_font_t *font = TF(USER_14);
+    int length = (int)strlen(position);
+    int tracking = 0;
+    if(lv_text_get_width(position, length, font, 0) > width){
+        font = TF(UI_12);
+        int excess = lv_text_get_width(position, length, font, 0) - width;
+        int gaps = length - 1;
+        if(excess > 0 && gaps > 0) tracking = -((excess + gaps - 1) / gaps);
+    }
+    lv_obj_set_style_text_font(album_pos, font, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(album_pos, tracking, LV_PART_MAIN);
+    lv_label_set_text(album_pos, position);
+}
+
 void ui_update(const track_state_t *st)
 {
     char elapsed_buf[12];   /* room for H:MM:SS (audiobook-length) - mmss now emits hours */
@@ -4691,7 +4798,7 @@ void ui_update(const track_state_t *st)
     update_cover_for_path(st);   /* first: invalidates stale RAM art on a new album */
     update_accent_seed(st);      /* then: art-accent if THIS track's cover is ready, else text-hash */
 
-    int metadata_changed = set_label_text_changed(title, st->title[0] ? st->title : "Untitled");
+    int metadata_changed = set_label_text_changed(title, ipc_display_title(st)[0] ? ipc_display_title(st) : tr("Untitled"));
     metadata_changed |= set_label_text_changed(artist, st->artist[0] ? st->artist : "");
     /* keep the full-screen art view fresh while it's open: text every update, image only on a
      * genuine track change (a PNG decode is too costly to do every position tick). */
@@ -4713,9 +4820,12 @@ void ui_update(const track_state_t *st)
             if(pos_own_line){                                                              /* Album, then N/M below */
                 snprintf(ab, sizeof ab, "%s", alb);
                 pos_text = st->playing_num;
-            } else if(alb[0] && st->playing_num[0])
-                snprintf(ab, sizeof ab, "%s  \xC2\xB7  %s", alb, st->playing_num);          /* Album [U+00B7] 3/19 */
-            else if(alb[0])
+            } else if(alb[0] && st->playing_num[0]){
+                char suffix[40];
+                snprintf(suffix, sizeof suffix, "  \xC2\xB7  %s", st->playing_num);
+                snprintf(ab, sizeof ab, "%s%s", alb, suffix);
+                album_fit_queue(ab, sizeof ab, alb, suffix, st->playing_num);
+            } else if(alb[0])
                 snprintf(ab, sizeof ab, "%s", alb);                                         /* Album */
             else if(st->playing_num[0]){
                 const char *sl = strchr(st->playing_num, '/');
@@ -4725,7 +4835,7 @@ void ui_update(const track_state_t *st)
         }
         metadata_changed |= set_label_text_changed(album, ab);
         album_beam_style(beaming, ui_view_is_book(st->path));
-        if(pos_own_line) set_label_text_changed(album_pos, pos_text);
+        if(pos_own_line) album_queue_position(pos_text);
     }
     if(metadata_changed) indic_stack_fit(title, artist, album);
     /* honour an optimistic-favourite hold so a1 position frames don't bounce the heart back */
@@ -4957,6 +5067,12 @@ void ui_show_volume(int vol)
     lv_obj_move_foreground(g_vol_panel);
     lv_timer_reset(g_vol_timer);
     lv_timer_resume(g_vol_timer);
+}
+
+void ui_volume_cancel_touch(lv_indev_t *in){
+    if(!in || !g_vol_arc || in->pointer.act_obj != g_vol_arc) return;
+    lv_indev_reset(in, g_vol_arc);
+    lv_indev_wait_release(in);
 }
 
 void ui_refresh_remote_volume(void){

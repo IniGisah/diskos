@@ -79,12 +79,53 @@ static void test_otg_boost_preserves_state(void){
     assert(st.held_reason == CHARGER_HELD_NONE);
 }
 
+static void test_stock_ipc_plan(void){
+    charger_ipc_plan_t p;
+
+    /* Unplugged */
+    charger_stock_ipc_plan(0, 0, 1, 0, 50, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+    charger_stock_ipc_plan(0, 0, 0, 1, 90, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+
+    /* OTG boost */
+    charger_stock_ipc_plan(0, 1, 0, 1, 50, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+    charger_stock_ipc_plan(1, 1, 1, 1, 50, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+
+    /* Paused by limit or temp (normal and reduced ichg) */
+    charger_stock_ipc_plan(1, 0, 0, 0, 80, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 1 && p.suppress_aa1f == 0);
+    charger_stock_ipc_plan(1, 0, 0, 1, 50, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 1 && p.suppress_aa1f == 0);
+
+    /* Charging normal (1.3 A) */
+    charger_stock_ipc_plan(1, 0, 1, 0, 50, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+    charger_stock_ipc_plan(1, 0, 1, 0, 90, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+
+    /* Charging slow (0.6 A): hold stock off below 79%, release at >= 79% for CV taper */
+    charger_stock_ipc_plan(1, 0, 1, 1, 50, &p);
+    assert(p.charge_protect == 1 && p.pc_or_phone == 1 && p.suppress_aa1f == 1);
+    charger_stock_ipc_plan(1, 0, 1, 1, 78, &p);
+    assert(p.charge_protect == 1 && p.pc_or_phone == 1 && p.suppress_aa1f == 1);
+    charger_stock_ipc_plan(1, 0, 1, 1, 79, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+    charger_stock_ipc_plan(1, 0, 1, 1, 85, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+    charger_stock_ipc_plan(1, 0, 1, 1, -1, &p);
+    assert(p.charge_protect == 0 && p.pc_or_phone == 0 && p.suppress_aa1f == 0);
+}
+
 int main(void){
     test_cw2217_conversion();
     test_limit_and_hysteresis();
     test_full_once_and_unplug_reset();
     test_temp_cutoff_hysteresis();
     test_otg_boost_preserves_state();
+    test_stock_ipc_plan();
     puts("charger_test: all assertions passed");
     return 0;
 }

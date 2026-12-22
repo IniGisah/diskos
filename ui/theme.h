@@ -7,6 +7,7 @@
 #ifndef THEME_H
 #define THEME_H
 #include <stdint.h>
+#include <time.h>     /* time_t: theme_auto_variant_at */
 #include "lvgl/lvgl.h"
 
 #include "theme_roles.h"   /* theme_color_role_t (LVGL-free) */
@@ -33,6 +34,15 @@ int theme_font_size(void);   /* 0 Small, 1 Medium (default), 2 Large: cfg "font_
 
 void        theme_init(void);
 int         theme_variant(void);                    /* 0 dark, 1 light (the active one) */
+/* Appearance "Auto" (cfg theme_variant 2): light from THEME_AUTO_LIGHT_FROM:00 to THEME_AUTO_LIGHT_UNTIL:00 local time, dark
+ * otherwise, chosen when the UI starts (boot, after the RTC is loaded, or a theme re-launch). The palette is fixed for a
+ * run; nothing re-launches the UI on its own. Before the clock is set (earlier than 2024) the variant Auto installed last
+ * (cfg theme_auto_variant) stays. */
+#define THEME_VARIANT_AUTO 2
+#define THEME_AUTO_LIGHT_FROM 7
+#define THEME_AUTO_LIGHT_UNTIL 19
+#define THEME_AUTO_CLOCK_SET (1704067200L - 86400L)   /* allow local Jan 1, 2024 to fall on the previous UTC day */
+int         theme_auto_variant_at(time_t now, int last);   /* 0 dark / 1 light for Auto at `now`; `last` if unset */
 int         theme_outdoor(void);                    /* 1 = Outdoor mode (light variant + full backlight) this run */
 /* Built-in colour presets (cfg "theme_preset"): 0 = Default, then the generated ones (theme_presets.inc). Each has an
  * explicit dark and light palette; Appearance / Outdoor pick which of the two is active. */
@@ -102,6 +112,8 @@ const lv_font_t *theme_font_base(int px);          /* Montserrat 14/16/18/20: th
 lv_color_t  theme_color(theme_color_role_t role);
 lv_color_t  theme_color_from_rgb(uint32_t rgb);     /* runtime colours: album accent, user-picked RGB */
 lv_color_t  theme_on_color(lv_color_t bg);          /* readable text on a fill of bg (ON_ACCENT, else black/white) */
+int         theme_canvas_dark(void);                /* 1 when CANVAS relative luminance < 0.1791 */
+lv_color_t  theme_back_edge_color(int dark);        /* white glow on dark canvas, black shadow on light */
 lv_color_t  theme_accent_from_rgb(uint32_t rgb);    /* an album/user ACCENT made readable on this variant's surfaces */
 lv_color_t  theme_accent_from_hsv(uint16_t h, uint8_t s, uint8_t v);   /* a generated accent (no-art fallback), same fit */
 uint32_t    theme_rgb(theme_color_role_t role);     /* the role's 0xRRGGBB (for code that stores RGB ints) */

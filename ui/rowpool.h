@@ -29,6 +29,7 @@ struct row_pool {
 };
 /* Clear before replacing any backing data. Presses and queued releases are cancelled. */
 void row_pool_clear(row_pool_t *pool);
+void row_pool_detach(row_pool_t *pool); /* before deleting the owning list */
 int row_pool_start(row_pool_t *pool, lv_obj_t *list, int count, int height,
                    int gap, int start, int x, int phase, int numbered_prefix, int two_line, row_bind_t bind);
 void row_pool_update(row_pool_t *pool);

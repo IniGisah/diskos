@@ -4,6 +4,7 @@
 #include "musicdb.h"
 #include "sqlite3.h"
 #include "library.h"
+#include "fwcaps.h"
 #include <stdint.h>
 #define JSMN_HEADER      /* declarations only; the implementation lives in ipc.c */
 #include "jsmn.h"
@@ -405,6 +406,11 @@ int mdb_sort_rescan_needed(void){ return !g_sort_ready; }
 
 static sqlite3_int64 g_catalog_version = -1;
 static int g_catalog_changed;
+static uint64_t g_catalog_generation;
+static void (*g_before_catalog_replace)(void);
+void mdb_set_before_catalog_replace(void (*before_replace)(void)){
+    g_before_catalog_replace = before_replace;
+}
 static sqlite3_int64 mdb_data_version(void){
     sqlite3_stmt *st = NULL;
     sqlite3_int64 v = -1;
@@ -413,6 +419,53 @@ static sqlite3_int64 mdb_data_version(void){
        && sqlite3_step(st) == SQLITE_ROW) v = sqlite3_column_int64(st, 0);
     sqlite3_finalize(st);
     return v;
+}
+
+/* ---- Genre tokens (issue 46) ----------------------------------------------------------------------------------------
+ * One GENRE field may list several genres separated by ';', with or without spaces ("Rock;Pop", "Rock; Pop"). */
+static int genre_space(unsigned char c){ return c==' ' || c=='\t' || c=='\r' || c=='\n' || c=='\v' || c=='\f'; }
+typedef struct { const char *p; } mdb_genre_iter;
+static int mdb_genre_next(mdb_genre_iter *it, const char **tok, int *len){
+    while(it->p && *it->p){
+        const char *s = it->p, *semi = strchr(s, ';');
+        const char *e = semi ? semi : s + strlen(s);
+        it->p = semi ? semi + 1 : NULL;
+        while(s < e && genre_space((unsigned char)*s)) s++;
+        while(e > s && genre_space((unsigned char)e[-1])) e--;
+        if(e > s){ *tok = s; *len = (int)(e - s); return 1; }
+    }
+    return 0;
+}
+static int genre_has(const char *field, const char *key){
+    size_t kl = key ? strlen(key) : 0;
+    if(!kl || !field) return 0;
+    mdb_genre_iter it = { field }; const char *t; int n;
+    while(mdb_genre_next(&it, &t, &n)) if((size_t)n == kl && !strncasecmp(t, key, kl)) return 1;
+    return 0;
+}
+static int genre_fit(char out[MDB_STR], const char *raw){
+    if(!raw) raw = "";
+    while(genre_space((unsigned char)*raw)) raw++;
+    const char *end = raw + strlen(raw), *semi = strchr(raw, ';');
+    while(end > raw && genre_space((unsigned char)end[-1])) end--;
+    size_t n = (size_t)(end - raw);
+    int whole = !semi && n < MDB_STR;
+    if(n >= MDB_STR && semi){
+        n = 0;
+        for(const char *p = semi;; p = strchr(p + 1, ';')){
+            const char *q = p ? p : end;
+            while(q > raw && genre_space((unsigned char)q[-1])) q--;
+            if(q - raw >= MDB_STR) break;
+            n = (size_t)(q - raw);
+            if(!p) break;
+        }
+    } else if(n >= MDB_STR){
+        n = MDB_STR - 1;
+        while(n && ((unsigned char)raw[n] & 0xC0) == 0x80) n--;
+    }
+    memcpy(out, raw, n);
+    out[n] = 0;
+    return whole;
 }
 
 static int mdb_read(int compare){
@@ -486,12 +539,12 @@ static int mdb_read(int compare){
         s->album_h = album_hash(colt(st,2));
         s->dur_ms = sqlite3_column_int(st,3);
         s->id     = sqlite3_column_int(st,4);
-        snprintf(s->genre,  MDB_STR, "%s", colt(st,5));
+        s->genre_whole = genre_fit(s->genre, colt(st,5));   /* trimmed; a long multi-genre value keeps whole tokens only */
         snprintf(s->artist_group, MDB_STR, "%s", colt(st,6));   /* NOT trimmed: compared with the player's key as stored */
         s->track  = sqlite3_column_int(st,7);
         s->code_artist = sqlite3_column_int(st,8); s->code_album = sqlite3_column_int(st,9);
         s->code_genre  = sqlite3_column_int(st,10); s->code_group = sqlite3_column_int(st,11);
-        trim(s->title); trim(s->artist); trim(s->album); trim(s->genre);   /* album_h keeps the exact (untrimmed, untruncated) identity */
+        trim(s->title); trim(s->artist); trim(s->album);   /* album_h keeps the exact (untrimmed, untruncated) identity */
         if(compare && (row >= g_n ||
            memcmp(&g_songs[row], s, sizeof *s) ||
            strcmp(g_catalog_paths[row], colt(st,12)))){
@@ -537,6 +590,8 @@ int mdb_load(void){
         g_catalog_paths = old_paths;
         free(g_songs); g_songs = old; g_n = n; g_cap = cap;
     } else {
+        if(g_before_catalog_replace) g_before_catalog_replace();
+        g_catalog_generation++;
         mdb_sort_free(old_keys,old_kn); g_sort_keys=new_keys; g_sort_n=new_kn; g_sort_ready=new_ready;
         groups_free();
         catalog_paths_free(old_paths, n);
@@ -547,6 +602,7 @@ int mdb_load(void){
     return g_n;
 }
 int mdb_catalog_changed(void){ return g_catalog_changed; }
+uint64_t mdb_catalog_generation(void){ return g_catalog_generation; }
 static int mdb_check_external(void){
     sqlite3_int64 v = mdb_data_version();
     if(!g_load_err && v >= 0 && v == g_catalog_version) return 0;
@@ -1397,35 +1453,76 @@ int mdb_artist_count(void){
     return g_cart_n < 0 ? 0 : g_cart_n;
 }
 
-typedef struct { const char *name; int code; int count; } mdb_gn_t;   /* a genre, its stock code, its song count */
-static int mdb_gn_ci_cmp(const void *a, const void *b){ return strcasecmp(((const mdb_gn_t*)a)->name, ((const mdb_gn_t*)b)->name); }
+typedef struct { const char *name; int len; int code; int count; int whole; } mdb_gn_t;
+static int mdb_gn_ci(const mdb_gn_t *x, const mdb_gn_t *y){
+    int n = x->len < y->len ? x->len : y->len, c = strncasecmp(x->name, y->name, (size_t)n);
+    return c ? c : (x->len > y->len) - (x->len < y->len);
+}
+static int mdb_gn_ci_exact_cmp(const void *a, const void *b){
+    const mdb_gn_t *x = a, *y = b;
+    int c = mdb_gn_ci(x, y);
+    if(!c) c = memcmp(x->name, y->name, (size_t)x->len);
+    return c;
+}
 static int mdb_gn_code_cmp(const void *a, const void *b){
     const mdb_gn_t *x = a, *y = b;
-    return mdb_code_name_cmp(x->code, x->name, y->code, y->name);
+    if(x->code != y->code) return x->code < y->code ? -1 : 1;
+    int c = mdb_gn_ci(x, y);
+    return c ? c : memcmp(x->name, y->name, (size_t)x->len);
 }
 int mdb_genres(char names[][MDB_STR], int *counts, int cap){
     if(g_cgen_n < 0){                                        /* build once, then cache */
-        mdb_gn_t *tmp = malloc((size_t)(g_n>0?g_n:1) * sizeof *tmp);
+        int total = 0, any_code = 0;
+        for(int i=0;i<g_n;i++){
+            mdb_genre_iter it = { g_songs[i].genre }; const char *t; int l;
+            while(mdb_genre_next(&it, &t, &l)){ if(total == INT_MAX) return 0; total++; }
+            if(g_songs[i].code_genre) any_code = 1;
+        }
+        mdb_gn_t *tmp = malloc((size_t)(total>0?total:1) * sizeof *tmp);
         if(!tmp) return 0;
         int m=0;
-        for(int i=0;i<g_n;i++) if(g_songs[i].genre[0]){ tmp[m].name=g_songs[i].genre; tmp[m].code=g_songs[i].code_genre; tmp[m].count=1; m++; }
-        qsort(tmp, (size_t)m, sizeof *tmp, mdb_gn_ci_cmp);
-        int n=0;                                             /* case variants merge into one row (its lowest code) */
-        for(int i=0;i<m;i++){
-            if(n>0 && !strcasecmp(tmp[i].name, tmp[n-1].name)){ tmp[n-1].count++; if(tmp[i].code < tmp[n-1].code) tmp[n-1].code = tmp[i].code; }
-            else tmp[n++] = tmp[i];
+        for(int i=0;i<g_n;i++){
+            const char *field = g_songs[i].genre;
+            int first = m, single = g_songs[i].genre_whole;
+            mdb_genre_iter it = { field }; const char *t; int l;
+            while(mdb_genre_next(&it, &t, &l)){
+                mdb_gn_t g = { t, l, g_songs[i].code_genre, 1, single };
+                int dup = 0;
+                for(int k = first; k < m; k++) if(!mdb_gn_ci(&tmp[k], &g)){ dup = 1; break; }
+                if(!dup) tmp[m++] = g;
+            }
+        }
+        qsort(tmp, (size_t)m, sizeof *tmp, mdb_gn_ci_exact_cmp);
+        int n=0;
+        for(int i=0;i<m;){
+            int j=i, count=0, code=0, whole=0;
+            for(; j<m && !mdb_gn_ci(&tmp[j], &tmp[i]); j++){
+                count += tmp[j].count;
+                if(tmp[j].whole && (!whole || tmp[j].code < code)){ code = tmp[j].code; whole = 1; }
+            }
+            if(!whole){
+                char nm[MDB_STR]; memcpy(nm, tmp[i].name, (size_t)tmp[i].len); nm[tmp[i].len] = 0;
+                code = any_code ? mdb_code4(nm) : 0;
+            }
+            tmp[n] = tmp[i]; tmp[n].count = count; tmp[n].code = code; tmp[n].whole = whole; n++;
+            i = j;
         }
         qsort(tmp, (size_t)n, sizeof *tmp, mdb_gn_code_cmp); /* the player's Genres order: stored GENRE_CODE, then name */
         g_cgen=malloc((size_t)(n>0?n:1)*MDB_STR); g_cgen_ct=malloc((size_t)(n>0?n:1)*sizeof(int));
         if(g_cgen && g_cgen_ct){
-            for(int i=0;i<n;i++){ snprintf(g_cgen[i],MDB_STR,"%s",tmp[i].name); g_cgen_ct[i]=tmp[i].count; }
-            g_cgen_n=n;
+            for(int i=0;i<n;i++){
+                memcpy(g_cgen[i], tmp[i].name, (size_t)tmp[i].len); g_cgen[i][tmp[i].len] = 0;
+                g_cgen_ct[i]=tmp[i].count;
+            }
+            g_cgen_n = n;
+        } else {
+            free(g_cgen); free(g_cgen_ct); g_cgen=NULL; g_cgen_ct=NULL; g_cgen_n=-1; free(tmp); return 0;
         }
-        else { free(g_cgen); free(g_cgen_ct); g_cgen=NULL; g_cgen_ct=NULL; free(tmp); return 0; }
         free(tmp);
     }
+    if(g_cgen_n < 0) return 0;
     int n = g_cgen_n < cap ? g_cgen_n : cap;                 /* cache hit -> instant copy */
-    if(n>0){ memcpy(names,g_cgen,(size_t)n*MDB_STR); memcpy(counts,g_cgen_ct,(size_t)n*sizeof(int)); }
+    if(n>0 && names && counts){ memcpy(names,g_cgen,(size_t)n*MDB_STR); memcpy(counts,g_cgen_ct,(size_t)n*sizeof(int)); }
     return n;
 }
 
@@ -1437,8 +1534,78 @@ int mdb_genre_count(void){
 int mdb_genre_songs(const char *genre, const mdb_song_t **out, int cap){
     int n = 0;
     for(int i=0;i<g_n && n<cap;i++)
-        if(!strcasecmp(g_songs[i].genre, genre)) out[n++] = &g_songs[i];
+        if(genre_has(g_songs[i].genre, genre)) out[n++] = &g_songs[i];
     return n;
+}
+
+static int queue_language(void){
+    sqlite3 *c = NULL; int v = -1;
+    if(sqlite3_open_v2(MDB_SYSCONFIG_PATH, &c, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK){
+        sqlite3_busy_timeout(c, 0);
+        sqlite3_stmt *st;
+        if(sqlite3_prepare_v2(c, "SELECT LANGUAGE FROM SYSCONFIG WHERE ID=1;", -1, &st, NULL) == SQLITE_OK){
+            if(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) == SQLITE_INTEGER) v = sqlite3_column_int(st, 0);
+            sqlite3_finalize(st);
+        }
+    }
+    if(c) sqlite3_close(c);
+    return v;
+}
+static int order_jp(const char *order, char *out, size_t cap){
+    size_t o = 0;
+    for(const char *p = order; *p; ){
+        const char *hit = NULL; size_t hl = 0;
+        if(!strncmp(p, "TITLE_CODE", 10)){ hit = "TITLE_CODE_JP"; hl = 10; }
+        else if(!strncmp(p, "NAME_CODE", 9)){ hit = "NAME_CODE_JP"; hl = 9; }
+        if(hit){ size_t n = strlen(hit); if(o + n >= cap) return 0; memcpy(out + o, hit, n); o += n; p += hl; }
+        else { if(o + 1 >= cap) return 0; out[o++] = *p++; }
+    }
+    out[o] = 0;
+    return 1;
+}
+static int genre_queue_ids(const char *genre, const char *album, int *ids, int cap){
+    int fw = fw_os_ver();
+    int lang = (fw == 209 || fw == 228) ? 0 : queue_language();
+    if(lang < 0) return -1;
+    char jp[1024], sql[1400];
+    const char *order = album ? MDB_ALBUM_ORDER : MDB_ORDER_TAIL;
+    if(lang == 3){ if(!order_jp(order, jp, sizeof jp)) return -1; order = jp; }
+    snprintf(sql, sizeof sql,
+        "SELECT ID,RANK() OVER (ORDER BY %s) FROM SONG WHERE GENRE=?1%s ORDER BY 2;",
+        order, album ? " AND ALBUM=?2" : "");
+    sqlite3 *d = db(); if(!d) return -1;
+    sqlite3_stmt *st;
+    if(sqlite3_prepare_v2(d, sql, -1, &st, NULL) != SQLITE_OK) return -1;
+    sqlite3_bind_text(st, 1, genre, -1, SQLITE_STATIC);
+    if(album) sqlite3_bind_text(st, 2, album, -1, SQLITE_STATIC);
+    int n = 0, rc;
+    while((rc = sqlite3_step(st)) == SQLITE_ROW){
+        if(sqlite3_column_int64(st, 1) != (sqlite3_int64)n + 1){ rc = SQLITE_MISMATCH; break; }
+        if(n < cap) ids[n] = sqlite3_column_int(st, 0);
+        n++;
+    }
+    sqlite3_finalize(st);
+    return rc == SQLITE_DONE ? n : -1;
+}
+int mdb_genre_plan(const char *genre, mdb_plan_t *plan){
+    if(!plan) return 0;
+    memset(plan, 0, sizeof *plan);
+    if(!genre || !genre[0]) return 0;
+    int n = 0;
+    for(int i = 0; i < g_n; i++) if(genre_has(g_songs[i].genre, genre)) n++;
+    if(n <= 0) return 0;
+    int *a = malloc((size_t)n * sizeof *a), *b = malloc((size_t)(n + 1) * sizeof *b);
+    if(!a || !b){ free(a); free(b); return 0; }
+    int k = 0;
+    for(int i = 0; i < g_n && k < n; i++) if(genre_has(g_songs[i].genre, genre)) a[k++] = g_songs[i].id;
+    plan->list_type = 5;
+    if(strlen(genre) < MDB_STR - 1 && strlen(genre) < sizeof plan->name && !strchr(genre, '\'')){
+        int m = genre_queue_ids(genre, NULL, b, n + 1);
+        if(m >= 0 && same_seq(a, n, b, m)){ plan->list_type = 10; snprintf(plan->name, sizeof plan->name, "%s", genre); }
+    }
+    free(b);
+    plan->ids = a; plan->count = n;
+    return 1;
 }
 
 /* Sort key for album ordering: the player lists album tracks by disc, then track, then title.
@@ -1617,7 +1784,7 @@ int mdb_artist_plan(const char *key, mdb_plan_t *plan){
  * snprintf sites 0x44c46c / 0x44c504). The scope membership below is the same predicate the flat drills use
  * (mdb_artist_songs / mdb_genre_songs), so an album row's count matches the songs it opens. */
 static int scope_has(int kind, const mdb_song_t *s, const char *key){
-    if(kind == MDB_SCOPE_GENRE) return !strcasecmp(s->genre, key);
+    if(kind == MDB_SCOPE_GENRE) return genre_has(s->genre, key);
     return artist_has(s, key);
 }
 static int scope_song_cmp(const void *a, const void *b){        /* the player's album order (code, name; exact name = one group), then library order */
@@ -1769,7 +1936,7 @@ int mdb_scope_album_plan(int kind, const char *key, const char *album, mdb_plan_
         }
     }
     if(exact && quotable && where){
-        int m = ids_ordered(where, key, 0, album, 0, b, n + 1);
+        int m = lt == 8 ? genre_queue_ids(key, album, b, n + 1) : ids_ordered(where, key, 0, album, 0, b, n + 1);
         if(m >= 0 && same_seq(a, n, b, m)){
             int w = snprintf(plan->name, sizeof plan->name, fmt, key, album);
             if(w > 0 && w < (int)sizeof plan->name) plan->list_type = lt;   /* never send a truncated key */

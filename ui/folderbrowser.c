@@ -1,4 +1,5 @@
 #include "indic.h"
+#include "touch_scroll.h"
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "screens.h"
@@ -293,7 +294,7 @@ static void fb_poll_cb(lv_timer_t *t){
 static void fb_scan(void){
     fb_fill_stop();
     free(g_ent); g_ent = NULL; g_nent = 0;
-    if(g_list) lv_obj_clean(g_list);   /* blank while loading, as before */
+    if(g_list){ touch_scroll_model_reset(g_list); lv_obj_clean(g_list); }   /* blank while loading, as before */
     if(g_title) theme_title_text(g_title, strcmp(g_dir, FB_ROOT) == 0 ? "Files" : fb_basename(g_dir));
     pthread_mutex_lock(&g_fb_mu);
     g_fb_gen++;
@@ -548,6 +549,7 @@ static void fb_rebuild(void){
         theme_title_text(g_title, at_root ? "Files" : fb_basename(g_dir));
     }
     if(!g_list) return;
+    touch_scroll_model_reset(g_list);
     lv_obj_clean(g_list);
 
     /* opendir failed at scan time -> either no SD or an unreadable dir. */
@@ -836,7 +838,7 @@ void folderbrowser_create(lv_obj_t *root){
     lv_obj_set_style_pad_row(g_list, 6, 0);
     lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
     ui_setup_scrollbar(g_list);
-    lv_obj_add_flag(g_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_list);
 
     /* "A-Z" button (bottom-right) opens the alphabet grid */
     g_az_btn = lv_button_create(root);

@@ -675,6 +675,20 @@ static char *read_sd_text_file(const char *path){
     fclose(f);
     sd_io_end();
     if(buf && got == 0){ free(buf); return NULL; }
+    if(buf && got >= 2){
+        unsigned char b0 = (unsigned char)buf[0], b1 = (unsigned char)buf[1];
+        if((b0 == 0xFF && b1 == 0xFE) || (b0 == 0xFE && b1 == 0xFF)){
+            int le = (b0 == 0xFF);
+            size_t out_n = 0;
+            for(size_t i = 2; i + 1 < got; i += 2){
+                unsigned int lo = (unsigned char)buf[i];
+                unsigned int hi = (unsigned char)buf[i + 1];
+                unsigned int cp = le ? (lo | (hi << 8)) : ((lo << 8) | hi);
+                buf[out_n++] = (cp < 0x80u) ? (char)cp : ' ';
+            }
+            buf[out_n] = 0;
+        }
+    }
     return buf;
 }
 

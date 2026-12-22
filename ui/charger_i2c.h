@@ -30,11 +30,20 @@ typedef struct {
     int held_reason;
 } charger_state_t;
 
+typedef struct {
+    int charge_protect; /* desired stock 0808 value (0 or 1) */
+    int pc_or_phone;    /* desired stock 0818 value (0 or 1) */
+    int suppress_aa1f;  /* 1 when pc_or_phone==1 is used while actively slow-charging */
+} charger_ipc_plan_t;
+
 /* Pure conversion & policy helpers (host-testable with -DCHARGER_CORE_ONLY). */
 int charger_cw2217_raw_to_ma(uint8_t hi, uint8_t lo);
 int charger_policy_step(charger_state_t *st, const charger_cfg_t *cfg,
                         int powered, int boosting, int cap, int temp_10c,
                         int chg_now);
+void charger_stock_ipc_plan(int powered, int boosting, int want_charge,
+                            int reduced_ichg, int cap,
+                            charger_ipc_plan_t *out);
 
 #define CHARGER_LIMIT_N 9
 #define CHARGER_CUR_N   2
@@ -52,6 +61,8 @@ int  charger_held_reason(void);
 int  charger_limit_pct(void);
 void charger_set_full_once(int on);
 int  charger_full_once(void);
+int  charger_suppressing_aa1f(void);
+void charger_cleanup(void);
 #endif
 
 #endif

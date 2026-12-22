@@ -2,6 +2,7 @@
 /* Copyright (C) 2026 diskOS contributors */
 #include "indic.h"
 #include "screens.h"
+#include "touch_scroll.h"
 #include "theme.h"
 #include "theme_kit.h"
 #include "musicdb.h"
@@ -62,6 +63,7 @@ static void result_cb(lv_event_t *e){
 static void back_cb(lv_event_t *e){ if(lv_event_get_code(e)==LV_EVENT_CLICKED) screen_back(); }
 
 static void rebuild(const char *q){
+    touch_scroll_model_reset(g_results);
     lv_obj_clean(g_results);
     static const mdb_song_t *buf[MAX_RESULTS + 1];   /* +1 to detect "more than 80" vs "exactly 80" */
     int n = (q && q[0]) ? mdb_search(q, buf, MAX_RESULTS + 1) : 0;
@@ -240,7 +242,7 @@ void search_create(lv_obj_t *root){
     lv_obj_set_style_pad_bottom(g_results, 44, 0);   /* last rows scroll clear of the round bottom bezel */
     lv_obj_set_scroll_dir(g_results, LV_DIR_VER);
     ui_setup_scrollbar(g_results);
-    lv_obj_add_flag(g_results, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_results);
 
     search_layout(g_query[0] != 0);   /* centred empty state on first entry */
     rebuild(g_query);

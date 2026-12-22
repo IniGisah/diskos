@@ -115,11 +115,69 @@ static void test_map_and_names(void){
     assert(strcmp(nm, "Sony WH-1000XM4") == 0);
 }
 
+static void test_squiglink_and_graphiceq(void){
+    /* 1. Realistic >1,200-byte single-line squig.link Wavelet GraphicEQ export with UTF-8 BOM */
+    char geq[2560];
+    size_t n = 0;
+    n += (size_t)snprintf(geq + n, sizeof geq - n, "\xEF\xBB\xBFGraphicEQ:");
+    for(int i = 0; i < 127; i++){
+        double f = 20.0 * pow(19871.0 / 20.0, (double)i / 126.0);
+        double g = -2.0;
+        if(f >= 50.0 && f <= 200.0) g = 3.0;
+        else if(f >= 3000.0 && f <= 6000.0) g = -4.0;
+        n += (size_t)snprintf(geq + n, sizeof geq - n, "%s %.0f %.1f", i ? ";" : "", f, g);
+    }
+    assert(strlen(geq) > 1200);
+
+    autoeq_preset_t p;
+    assert(autoeq_parse(geq, 0, &p) == 0);
+    assert(p.count == 10);
+    assert(fabs(p.preamp_db - (-3.0)) < 0.05);
+    assert(p.bands[0].freq_hz == 32 && fabs(p.bands[0].q - 1.41) < 1e-6);
+    assert(p.bands[1].freq_hz == 64 && fabs(p.bands[1].gain_db - 3.0) < 0.1);
+    assert(p.bands[2].freq_hz == 125 && fabs(p.bands[2].gain_db - 3.0) < 0.1);
+    assert(p.bands[7].freq_hz == 4000 && fabs(p.bands[7].gain_db - (-4.0)) < 0.1);
+
+    /* Negative-only GraphicEQ curve should leave preamp at 0.0 */
+    const char *geq_neg = "GraphicEQ: 20 -3.0; 100 -1.5; 1000 -2.0; 10000 -4.0\n";
+    assert(autoeq_parse(geq_neg, 0, &p) == 0);
+    assert(p.count == 10);
+    assert(fabs(p.preamp_db - 0.0) < 1e-6);
+
+    /* 2. Real squig.link Parametric EQ export with UTF-8 BOM + CRLF + LSQ/HSQ */
+    const char *squig_peq =
+        "\xEF\xBB\xBFPreamp: -4.4 dB\r\n"
+        "Filter 1: ON PK Fc 20 Hz Gain 4.2 dB Q 0.700\r\n"
+        "Filter 2: ON LSQ Fc 105 Hz Gain 2.5 dB Q 0.707\r\n"
+        "Filter 3: ON HSQ Fc 8000 Hz Gain -1.5 dB Q 0.707\r\n";
+    assert(autoeq_parse(squig_peq, 0, &p) == 0);
+    assert(fabs(p.preamp_db - (-4.4)) < 1e-6);
+    assert(p.count == 1 && p.shelf_count == 2);
+    assert(p.bands[0].freq_hz == 20 && fabs(p.bands[0].gain_db - 4.2) < 1e-6);
+
+    /* 3. Quirks: comma decimals, kHz units, omitted ON, Fc:/Gain=/Q=, inline #, CR-only, new aliases */
+    const char *quirks =
+        "Preamp: -4,5 dB # headroom\r"
+        "Filter 1: PK Fc 1.5 kHz Gain -3,2 dB Q 1,41 # bell without ON\r"
+        "Filter 2: ON BELL Fc: 2.5kHz Gain=2.0 Q=2.0\r"
+        "Filter 3: ON LSF Fc 80 Hz Gain 3.0 dB Q 0.71\r";
+    assert(autoeq_parse(quirks, 0, &p) == 0);
+    assert(fabs(p.preamp_db - (-4.5)) < 1e-6);
+    assert(p.count == 2 && p.shelf_count == 1);
+    assert(p.bands[0].freq_hz == 1500 && fabs(p.bands[0].gain_db - (-3.2)) < 1e-6 && fabs(p.bands[0].q - 1.41) < 1e-6);
+    assert(p.bands[1].freq_hz == 2500 && fabs(p.bands[1].gain_db - 2.0) < 1e-6 && fabs(p.bands[1].q - 2.0) < 1e-6);
+
+    char nm[AUTOEQ_NAME_MAX];
+    autoeq_display_name_from_filename("/tmp/sdcard/EQ/Moondrop_Chu_2_GraphicEQ.txt", nm, sizeof nm);
+    assert(strcmp(nm, "Moondrop_Chu_2") == 0);
+}
+
 int main(void){
     test_parse_peaking_and_shelves();
     test_clamping_and_cap();
     test_formatters();
     test_map_and_names();
+    test_squiglink_and_graphiceq();
     puts("autoeq_test: all assertions passed");
     return 0;
 }

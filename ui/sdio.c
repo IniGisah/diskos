@@ -129,6 +129,13 @@ uint64_t sd_io_generation(void){
     pthread_mutex_unlock(&g_mu);
     return n;
 }
+int sd_io_try_generation(uint64_t *generation){
+    if(pthread_mutex_trylock(&g_mu) != 0) return 0;
+    int ok = g_allowed && !g_fault;
+    if(ok) *generation = g_generation;
+    pthread_mutex_unlock(&g_mu);
+    return ok;
+}
 void sd_io_invalidate(void){
     pthread_mutex_lock(&g_mu); g_generation++; pthread_mutex_unlock(&g_mu);
     ui_notify(UI_WAKE_FILES);

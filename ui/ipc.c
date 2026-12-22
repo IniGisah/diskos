@@ -198,6 +198,7 @@ static void clear_track(void){
     g_state.is_cue_valid=g_state.is_sacd_valid=0;
     g_state.song_id_raw=g_state.pos_id_raw=0;
     g_title_frozen=g_title_stock=0; g_stock_title[0]=0;
+    g_state.title_is_filename=0; g_state.filename_title[0]=0;
     g_state.have_track=0; g_state.path_unavailable=0;
     g_state.title[0]=0; g_state.artist[0]=0; g_state.album[0]=0; g_state.path[0]=0;
     g_state.duration_ms=0; g_state.position_ms=0; g_state.pos_id=0;
@@ -792,6 +793,7 @@ static int parse_a2(const char*payload,int len){
                     g_state.song_id_raw!=song_id || g_state.pos_id_raw!=pos_id;
                 if(changed){
                     g_state.playback_token++; g_title_frozen=g_title_stock=0;
+                    g_state.title_is_filename=0; g_state.filename_title[0]=0;
                     /* Previous timing does not belong to this identity. An omitted
                      * duration stays unknown until this track reports its length. */
                     g_state.position_ms=0; g_state.pos_seq=0; g_state.duration_ms=0;
@@ -1529,9 +1531,29 @@ int ipc_publish_title(ipc_title_event *event, const char *title, int freeze){
     int accepted=g_state.player_confirmed && g_state.playback_token==event->state.playback_token &&
         g_title_revision==event->evidence_revision;
     if(accepted){
+        /* A deadline can select the original filename after fresh stock metadata
+         * arrived. A guessed title must not replace that genuine/virtual title. */
+        if(freeze==IPC_TITLE_FILENAME && (!title_pending(g_state.path,g_stock_title) ||
+           (g_state.is_cue_valid && g_state.is_cue) || (g_state.is_sacd_valid && g_state.is_sacd)))
+            freeze=IPC_TITLE_STOCK;
         /* Change presentation only: retain newer position, volume and metadata. */
         snprintf(g_state.title,sizeof g_state.title,"%s",freeze ? title : g_stock_title);
-        g_title_frozen=freeze; g_title_stock=!freeze; g_state.title_ready=1; g_state.seq++;
+        g_state.title_is_filename=0; g_state.filename_title[0]=0;
+        if(freeze==IPC_TITLE_FILENAME && g_state.is_cue_valid && g_state.is_sacd_valid &&
+           !g_state.is_cue && !g_state.is_sacd && title_pending(g_state.path,g_stock_title)){
+            /* Match scanner tags_with_provenance: basename, last extension, then str_trim. */
+            const char *base=strrchr(g_state.path,'/'); base=base ? base+1 : g_state.path;
+            snprintf(g_state.filename_title,sizeof g_state.filename_title,"%.*s",
+                     (int)sizeof g_state.filename_title-1,base);
+            char *dot=strrchr(g_state.filename_title,'.'); if(dot) *dot=0;
+            char *name=g_state.filename_title;
+            while(*name==' ' || *name=='\t') name++;
+            if(name!=g_state.filename_title) memmove(g_state.filename_title,name,strlen(name)+1);
+            size_t n=strlen(g_state.filename_title);
+            while(n && (unsigned char)g_state.filename_title[n-1]<=' ') g_state.filename_title[--n]=0;
+            g_state.title_is_filename=1;
+        }
+        g_title_frozen=!!freeze; g_title_stock=!freeze; g_state.title_ready=1; g_state.seq++;
     } else {
         event->state=g_state; strcpy(event->player_title,g_stock_title);
         event->evidence_revision=g_title_revision;

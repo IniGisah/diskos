@@ -17,7 +17,7 @@ static void slot_press(lv_event_t *e){
     row_slot_t *s = lv_event_get_user_data(e);
     switch(lv_event_get_code(e)){
     case LV_EVENT_PRESSED: s->pinned = 1; s->releasing = 0; break;
-    case LV_EVENT_RELEASED: case LV_EVENT_PRESS_LOST:
+    case LV_EVENT_RELEASED: case LV_EVENT_PRESS_LOST: case LV_EVENT_INDEV_RESET:
         /* RELEASED precedes SHORT_CLICKED/CLICKED. Keep this identity for that
          * entire dispatch; only the next loop may recycle it. */
         s->releasing = 1;
@@ -70,6 +70,17 @@ void row_pool_clear(row_pool_t *p){
     indic_viewport_release(p->viewport_token); p->viewport_token = 0;
     if(p->extent) lv_obj_delete(p->extent);
     p->extent = NULL; p->busy = 0;
+    lv_async_call_cancel(release_slots, p); /* row deletion may post a final input reset */
+}
+void row_pool_detach(row_pool_t *p){
+    row_pool_clear(p);
+    if(!p->list) return;
+    lv_obj_remove_event_cb_with_user_data(p->list, pool_scroll, p);
+    row_pool_t **link = &g_pools;
+    while(*link && *link != p) link = &(*link)->next;
+    if(*link) *link = p->next;
+    p->list = NULL;
+    p->next = NULL;
 }
 void row_pool_update(row_pool_t *p){
     if(!p || !p->extent || p->busy || !p->count) return;
@@ -100,6 +111,7 @@ void row_pool_update(row_pool_t *p){
             lv_obj_add_event_cb(s->row, slot_press, LV_EVENT_PRESSED, s);
             lv_obj_add_event_cb(s->row, slot_press, LV_EVENT_RELEASED, s);
             lv_obj_add_event_cb(s->row, slot_press, LV_EVENT_PRESS_LOST, s);
+            lv_obj_add_event_cb(s->row, slot_press, LV_EVENT_INDEV_RESET, s);
         }
         row_slot_style(s);
     }

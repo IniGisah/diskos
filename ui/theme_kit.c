@@ -4,6 +4,7 @@
 #include "indic.h"
 #include "rowpool.h"
 #include "theme_kit.h"
+#include "disc_touch.h"
 #include "theme.h"
 #include "screens.h"
 #include "ui_dialog.h"
@@ -85,6 +86,9 @@ static void click_swipe_guard(lv_event_t *e){
     if(dx < 0) dx = -dx;
     if(dy < 0) dy = -dy;
     if((dx > dy ? dx : dy) > UI_CLICK_SLOP) lv_event_stop_processing(e);
+#if LV_USE_EVDEV
+    else if(disc_touch_press_travel(in) > UI_CLICK_SLOP) lv_event_stop_processing(e);
+#endif
 }
 
 void ui_on(lv_obj_t *obj, lv_event_cb_t cb, lv_event_code_t code, void *user_data, const char *action, ui_tier_t tier){
@@ -123,6 +127,13 @@ static lv_obj_t *first_label(lv_obj_t *o){
     uint32_t n = lv_obj_get_child_count(o);
     for(uint32_t i = 0; i < n; i++){ lv_obj_t *c = lv_obj_get_child(o, (int32_t)i); if(lv_obj_check_type(c, &lv_label_class)) return c; }
     return NULL;
+}
+static int has_image_child(lv_obj_t *o){
+    uint32_t n = lv_obj_get_child_count(o);
+    for(uint32_t i = 0; i < n; i++){
+        if(lv_obj_check_type(lv_obj_get_child(o, (int32_t)i), &lv_image_class)) return 1;
+    }
+    return 0;
 }
 static kit_role_t classify(lv_obj_t *o, kit_role_t parent_role, int is_root, int on_top){
     const lv_obj_class_t *c = lv_obj_get_class(o);
@@ -163,7 +174,7 @@ static kit_role_t classify(lv_obj_t *o, kit_role_t parent_role, int is_root, int
     if(lv_obj_has_flag(o, LV_OBJ_FLAG_CLICKABLE) && lv_obj_get_event_count(o) > 0){
         lv_obj_t *l = first_label(o);
         if(w >= 200 && h >= 34 && h <= 90 && l) return KIT_ROW;
-        if(l && is_glyph(lv_label_get_text(l))) return KIT_ICON_BUTTON;
+        if((l && is_glyph(lv_label_get_text(l))) || has_image_child(o)) return KIT_ICON_BUTTON;
         if(l) return KIT_BUTTON;
     }
     /* a filled container on the top layer (a dialog's panel inside its dimmer) is part of a popup: it stays a solid

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "fwcaps.h"
+#include "touch_scroll.h"
 #include "device_names_ui.h"
 #include "i18n.h"
 #include "procrun.h"
@@ -220,6 +221,7 @@ static int run_cap(const char *cmd, char *out, int cap){ return bt_capture_wait(
 /* a single status message (Scanning / off / empty) - centered in the list area */
 static void list_msg(const char *m){
     if(!g_list) return;
+    touch_scroll_model_reset(g_list);
     scan_stop();
     lv_obj_clean(g_list);
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -231,6 +233,7 @@ static void list_msg(const char *m){
 /* "Scanning" + a spinning refresh glyph, centered in the list area */
 static void list_msg_scanning(void){
     if(!g_list) return;
+    touch_scroll_model_reset(g_list);
     scan_stop();
     lv_obj_clean(g_list);
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
@@ -2192,6 +2195,7 @@ void bt_info_create(lv_obj_t *root){
     lv_obj_set_flex_flow(g_info_list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(g_info_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_scroll_dir(g_info_list, LV_DIR_VER);
+    touch_scroll_attach(g_info_list);
     lv_obj_set_scrollbar_mode(g_info_list, LV_SCROLLBAR_MODE_OFF);
 
     /* Disconnect / Connect button under the info rows */
@@ -2227,6 +2231,7 @@ void bt_info_create(lv_obj_t *root){
 
 static void bt_info_build(void){
     bt_info_cancel();
+    touch_scroll_model_reset(g_info_list);
     lv_obj_clean(g_info_list);
     g_inf_name = g_inf_conn = g_inf_paired = g_inf_type = g_inf_codec = g_inf_audio = NULL;
     g_audio = g_audio_lbl = NULL;
@@ -2573,6 +2578,7 @@ static void bt_status_note_sync(void){
 /* main thread only: render the worker's results into g_list (LVGL touched only here) */
 static void scan_render(void){
     if(!g_list) return;
+    touch_scroll_model_reset(g_list);
     scan_stop();
     lv_obj_clean(g_list);
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);  /* rows top-aligned */
@@ -3008,28 +3014,33 @@ void bt_output_suspend_for_rx(const char *active_route_mac){
     usleep(80000);
     kill_procs_by_names(tx_userspace, sizeof tx_userspace / sizeof tx_userspace[0]);
 
-    int hci_warm = (access("/sys/class/bluetooth/hci0", F_OK) == 0) && bt_proc_has_comm("brcm_patchram_plus");
-    if(hci_warm){
+    if(fw_os_ver() == 273){
+        /* V2.73 mq_player's bt_sink_thread owns firmware upload when hci0 is not up. */
         bt_rfkill_set_sync(1);
     } else {
-        /* If brcm_patchram_plus died, recover it immediately so mq_player 0657 6 does not
-         * stall in its hciconfig hci0 up loop (V2.57 sets g_bt_chip_preloaded=1 at boot). */
-        static const char *const patchram_proc[] = { "brcm_patchram_plus" };
-        kill_procs_by_names(patchram_proc, 1);
-        bt_rfkill_set_sync(0);
-        usleep(200000);
-        bt_rfkill_set_sync(1);
-        usleep(100000);
-        bg_system(
-            "[ -e /tmp/.diskos_bt_rx ] || exit 0; "
-            "brcm_patchram_plus --enable_lpm --enable_hci --no2bytes --tosleep 200000 --baudrate 3000000 "
-            "  --patchram /lib/firmware/bt_bcm/BCM4343A1_001.002.009.1026.1055.hcd /dev/ttyS0 >/dev/null 2>&1 & "
-            "i=0; while [ \"$i\" -lt 20 ]; do "
-            "  [ -e /tmp/.diskos_bt_rx ] || exit 0; "
-            "  hciconfig hci0 up 2>/dev/null; "
-            "  hciconfig hci0 2>/dev/null | grep -q RUNNING && break; "
-            "  sleep 0.3; i=$((i+1)); "
-            "done");
+        int hci_warm = (access("/sys/class/bluetooth/hci0", F_OK) == 0) && bt_proc_has_comm("brcm_patchram_plus");
+        if(hci_warm){
+            bt_rfkill_set_sync(1);
+        } else {
+            /* If brcm_patchram_plus died, recover it immediately so mq_player 0657 6 does not
+             * stall in its hciconfig hci0 up loop (V2.57 sets g_bt_chip_preloaded=1 at boot). */
+            static const char *const patchram_proc[] = { "brcm_patchram_plus" };
+            kill_procs_by_names(patchram_proc, 1);
+            bt_rfkill_set_sync(0);
+            usleep(200000);
+            bt_rfkill_set_sync(1);
+            usleep(100000);
+            bg_system(
+                "[ -e /tmp/.diskos_bt_rx ] || exit 0; "
+                "brcm_patchram_plus --enable_lpm --enable_hci --no2bytes --tosleep 200000 --baudrate 3000000 "
+                "  --patchram /lib/firmware/bt_bcm/BCM4343A1_001.002.009.1026.1055.hcd /dev/ttyS0 >/dev/null 2>&1 & "
+                "i=0; while [ \"$i\" -lt 20 ]; do "
+                "  [ -e /tmp/.diskos_bt_rx ] || exit 0; "
+                "  hciconfig hci0 up 2>/dev/null; "
+                "  hciconfig hci0 2>/dev/null | grep -q RUNNING && break; "
+                "  sleep 0.3; i=$((i+1)); "
+                "done");
+        }
     }
     s_bt_player_may_init = 1;
 }
@@ -3144,7 +3155,7 @@ void bt_create(lv_obj_t *root){
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
     ui_setup_scrollbar(g_list);
-    lv_obj_add_flag(g_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_list);
 }
 
 /* Non-destructive "wait for the adapter, then scan" poll used when the BT screen is opened while the

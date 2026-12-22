@@ -206,6 +206,10 @@ int power_shutdown_begin(const power_ops_t *o){
     if(!o || !o->quiesce_begin || !o->drained || !o->quiesce_end || !o->sync_start || !o->sync_poll || !o->sync_kill ||
        !o->send || !o->now_ms || !o->toast) return -1;
     g_pw.ops = *o; g_pw.announced = 0; g_pw.cancel_sent = 0; g_pw.keep_closed = 0;
+#ifndef POWER_CORE_ONLY
+    extern void charger_cleanup(void);
+    charger_cleanup();
+#endif
     extern void usage_save(void);
     usage_save();
     g_pw.ops.quiesce_begin(g_pw.ops.ctx);
@@ -344,6 +348,7 @@ int power_supported(void){ int v = fw_os_ver(); return v == 257 || v == 273; }
 int power_apply_charge(int on){ return power_supported() ? power_apply_charge_via(ipc_send_cmd, on) : -1; }
 int power_charging(long *current_now, int *report){
     int r = ipc_charge_snapshot(NULL);
+    if(charger_suppressing_aa1f()) r = -1;
     long cur = POWER_CURRENT_UNREADABLE;
     FILE *f = fopen("/sys/class/power_supply/cw221X-bat/current_now", "r");
     if(!f) f = fopen("/sys/class/power_supply/battery/current_now", "r");

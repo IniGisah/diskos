@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "screens.h"
+#include "frame_clock.h"
+#include "touch_scroll.h"
 #include "theme.h"
 #include "theme_kit.h"
 #include "config.h"
@@ -148,6 +150,8 @@ static void apply_return_stock(int v){
     const char *ef = getenv("DISKOS_APP_EXIT_FILE");
     if(!ef || !ef[0]) ef = "/tmp/.diskos_app_exit";
     ui_power_beams_end();
+    charger_cleanup();
+    debug_adb_teardown_sync();
     sync();
     FILE *f = fopen(ef, "w");
     if(f){ fputs("exit\n", f); fflush(f); fclose(f); }
@@ -172,6 +176,7 @@ void ui_sd_quiesce_begin(void); int ui_sd_quiesce_drained(void); void ui_sd_quie
 
 static void apply_swipe(int v){ ui_apply_swipe_thresh(v); }   /* live; persisted on slider release */
 static void apply_anim(int v){ screen_set_anim(v); }
+static void apply_fps(int v){ frame_clock_set_fps(v ? 60 : 30); }
 static void apply_weather(int v){ weather_set_enabled(v); }
 static void apply_mode(int v){ if(ui_book_active()) return; ui_set_workmode(v); }   /* an active book stays in Single; cfg still updates for later music */
 static void apply_eq(int v){ ui_eq_select(v); }   /* central: also records eq_last so the drawer A/B stays in sync */
@@ -832,8 +837,9 @@ static const char *const OPT_SLEEP_ACT[] = { "Pause","Shut down" };
 static const char *const OPT_IDLE_OFF[POWER_IDLE_N] = { "Off","5 min","10 min","30 min","60 min","90 min","120 min" };
 static const char *const OPT_POWER[] = { "Off","30 sec","1 min","2 min","5 min" };  /* idx->TMAP secs in main.c */
 static const char *const OPT_NPSTYLE[] = { "Cover", "Vinyl" };
-static const char *const OPT_APPEARANCE[] = { "Dark", "Light" };
+static const char *const OPT_APPEARANCE[] = { "Dark", "Light", "Auto" };   /* Auto: theme.h THEME_VARIANT_AUTO */
 static const char *const OPT_FONTSIZE[] = { "Small", "Medium", "Large" };
+static const char *const OPT_FPS[] = { "30 FPS", "60 FPS" };
 static const char *const OPT_ALBUMVIEW[] = { "List", "Cover Flow" };
 static const char *const OPT_SAVERSTYLE[] = { "Cover", "Analog", "Minimal", "Digital", "Vinyl", "Custom" };
 static const char *const OPT_OLDTAGS[] = { "Auto", "Western", "Cyrillic" };
@@ -847,6 +853,9 @@ static const char *const OPT_DRE[]    = { "Off", "On" };
 static const char *const OPT_REPLAYGAIN[] = { "Off", "Track", "Album" };
 static const char *const OPT_GAIN[]   = { "Low", "High" };
 static const char *const OPT_DFILTER[]= { "Fast LL","Slow LL","Slow PC","Fast PC","NOS","Wideband" };
+/* DAC Filter help line, one per value in OPT_DFILTER order: the stock menu's long names (the shown text goes through tr()) */
+static const char *const HELP_DFILTER[]= { "Fast roll-off, low latency","Slow roll-off, low latency","Slow roll-off, phase comp.",
+                                           "Fast roll-off, phase comp.","Non-oversampling","Wideband fast filter" };
 static const char *const OPT_MEMORY[] = { "Off", "Position", "Song" };
 static const char *const OPT_ARTISTCLASS[] = { "By Artist", "By Album Artist" };
 static const char *const OPT_ROTATION[] = { "Normal", "Turn 90", "Turn 180", "Turn 270" };   /* stock values 0..3 */
@@ -944,9 +953,10 @@ static const setting_t TABLE[] = {
     { "Display", "Screen", "Brightness",  ST_SLIDER, "brightness", 4,40,2, NULL,0, NULL, apply_brightness_row, 16 },
     { "Display", "Screen", "Font Size",   ST_CHOICE, "font_size", 0,0,0, OPT_FONTSIZE, 3, NULL, apply_font_size, 1 },
     { "Display", "Screen", "Screen Rotation", ST_CHOICE, CTL_CFG_ROT, 0,0,0, OPT_ROTATION, CTL_ROT_N, NULL, apply_screen_rot, 0 },
+    { "Display", "Screen", "Frame Rate", ST_CHOICE, "ui_fps", 0,0,0, OPT_FPS, 2, NULL, apply_fps, 1, "30 FPS saves battery" },
     { "Display", "Screen", "Outdoor Mode", ST_TOGGLE, "outdoor",  0,1,1, NULL, 0, NULL, apply_outdoor, 0 },
     { "Display", "Appearance", "Theme",       ST_CHOICE, "theme_preset", 0,0,0, theme_preset_names, THEME_PRESET_COUNT, NULL, apply_theme_preset, 0 },
-    { "Display", "Appearance", "Appearance",  ST_CHOICE, "theme_variant", 0,0,0, OPT_APPEARANCE, 2, NULL, apply_appearance, 0 },
+    { "Display", "Appearance", "Appearance",  ST_CHOICE, "theme_variant", 0,0,0, OPT_APPEARANCE, 3, NULL, apply_appearance, 0 },
     { "Display", "Appearance", "Accent Colour", ST_ACTION, NULL, 0,0,0, NULL,0, LV_SYMBOL_RIGHT, apply_open_colorpick, 0 },
     { "Display", "Appearance", "Animations",  ST_TOGGLE, "anim",      0,1,1, NULL, 0, NULL, apply_anim, 1 },
     { "Display", "Music and Home", "Now Playing", ST_CHOICE, "np_style",   0,0,0, OPT_NPSTYLE, 2, NULL, apply_np_style, 0 },
@@ -1475,6 +1485,10 @@ void setting_detail_refresh(void){
 
     /* one short line at the bottom, only for the few settings whose name alone is unclear */
     const char *desc = s->desc;
+    if(s->apply == apply_dac_filter){   /* the selected value's own line; an unknown value keeps the general line */
+        int hv = get_val(s);
+        if(hv >= 0 && hv < s->nopts) desc = HELP_DFILTER[hv];
+    }
     if(desc && desc[0]){
         lv_obj_t *d = lv_label_create(g_detail_root);
         lv_label_set_text(d, tr(desc));
@@ -1551,7 +1565,7 @@ static lv_obj_t *make_list(lv_obj_t *root){
     lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);   /* rows on the centre line */
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
     ui_setup_scrollbar(list);
-    lv_obj_add_flag(list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(list);
     return list;
 }
 
@@ -1974,6 +1988,17 @@ static void setlist_battery_summary(lv_obj_t *list){
         if(ma != CHARGER_MA_UNAVAILABLE){
             size_t len = strlen(t);
             snprintf(t + len, sizeof t - len, ", %+d mA", ma);
+        }
+        int held = charger_held_reason();
+        if(held == CHARGER_HELD_LIMIT){
+            size_t len = strlen(t);
+            snprintf(t + len, sizeof t - len, " \xC2\xB7 Limit %d%%", charger_limit_pct());
+        } else if(held == CHARGER_HELD_TEMP){
+            size_t len = strlen(t);
+            snprintf(t + len, sizeof t - len, " \xC2\xB7 Temp pause");
+        } else if(charger_full_once()){
+            size_t len = strlen(t);
+            snprintf(t + len, sizeof t - len, " \xC2\xB7 100%% once");
         }
     }
     lv_obj_t *l = lv_label_create(list);

@@ -28,11 +28,36 @@ static double clamp_d(double v, double lo, double hi){
 
 static int parse_double_tok(const char *s, double *out){
     if(!s || !*s) return 0;
-    const char *d = s + (*s == '+' || *s == '-');
+    char norm[32];
+    size_t i = 0;
+    for(; s[i] && i + 1 < sizeof(norm); i++){
+        norm[i] = (s[i] == ',') ? '.' : s[i];
+    }
+    norm[i] = 0;
+    const char *d = norm + (norm[0] == '+' || norm[0] == '-');
     if(!((*d >= '0' && *d <= '9') || (*d == '.' && d[1] >= '0' && d[1] <= '9'))) return 0;
     char *end = NULL;
-    double v = strtod(*s == '+' ? s + 1 : s, &end);
-    if(end == s || !isfinite(v)) return 0;
+    double v = strtod(norm[0] == '+' ? norm + 1 : norm, &end);
+    if(end == (norm[0] == '+' ? norm + 1 : norm) || !isfinite(v)) return 0;
+    *out = v;
+    return 1;
+}
+
+static int parse_freq_tok(const char *s, double *out){
+    if(!s || !*s) return 0;
+    char norm[32];
+    size_t i = 0;
+    for(; s[i] && i + 1 < sizeof(norm); i++){
+        norm[i] = (s[i] == ',') ? '.' : s[i];
+    }
+    norm[i] = 0;
+    const char *start = (norm[0] == '+') ? norm + 1 : norm;
+    const char *d = (norm[0] == '+' || norm[0] == '-') ? norm + 1 : norm;
+    if(!((*d >= '0' && *d <= '9') || (*d == '.' && d[1] >= '0' && d[1] <= '9'))) return 0;
+    char *end = NULL;
+    double v = strtod(start, &end);
+    if(end == start || !isfinite(v)) return 0;
+    if(!strncasecmp(end, "kHz", 3) || (!strcasecmp(end, "k"))) v *= 1000.0;
     *out = v;
     return 1;
 }
@@ -49,8 +74,11 @@ enum { FLT_UNSUP = 0, FLT_PEAK = 1, FLT_SHELF = 2 };
 static int classify_filter_type(const char *t){
     static const struct { const char *name; int kind; } types[] = {
         { "PK", FLT_PEAK }, { "PEQ", FLT_PEAK }, { "MODAL", FLT_PEAK },
+        { "PKQ", FLT_PEAK }, { "BELL", FLT_PEAK }, { "PEAKING", FLT_PEAK },
         { "LS", FLT_SHELF }, { "LSC", FLT_SHELF }, { "LSQ", FLT_SHELF }, { "LOWSHELF", FLT_SHELF },
+        { "LS_Q", FLT_SHELF }, { "LSC_Q", FLT_SHELF }, { "LSF", FLT_SHELF }, { "LOW_SHELF", FLT_SHELF },
         { "HS", FLT_SHELF }, { "HSC", FLT_SHELF }, { "HSQ", FLT_SHELF }, { "HIGHSHELF", FLT_SHELF },
+        { "HS_Q", FLT_SHELF }, { "HSC_Q", FLT_SHELF }, { "HSF", FLT_SHELF }, { "HIGH_SHELF", FLT_SHELF },
     };
     for(size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++){
         if(!strcasecmp(t, types[i].name)) return types[i].kind;
@@ -58,28 +86,67 @@ static int classify_filter_type(const char *t){
     return FLT_UNSUP;
 }
 
+static void apply_filter_kv(const char *key, const char *val,
+                            int *have_fc, double *fc, double *gain, double *q,
+                            int *last_was_fc){
+    double v = 0.0;
+    *last_was_fc = 0;
+    if(!strcasecmp(key, "Fc")){
+        if(parse_freq_tok(val, &v)){ *fc = v; *have_fc = 1; *last_was_fc = 1; }
+    } else if(!strcasecmp(key, "Gain")){
+        if(parse_double_tok(val, &v)) *gain = v;
+    } else if(!strcasecmp(key, "Q")){
+        if(parse_double_tok(val, &v) && v > 0.0) *q = v;
+    }
+}
+
 static int parse_filter_line(char *rest, autoeq_band_t *b, int *kind_out){
+    char *hash = strchr(rest, '#');
+    if(hash) *hash = 0;
+
     char *save = NULL, *tok, *key = NULL;
-    int idx = 0, have_fc = 0, is_on = 0, kind = FLT_UNSUP;
-    double fc = 0.0, gain = 0.0, q = 0.707, v = 0.0;
+    int idx = 0, have_fc = 0, is_on = 0, kind = FLT_UNSUP, last_was_fc = 0;
+    double fc = 0.0, gain = 0.0, q = 0.707;
 
     for(tok = strtok_r(rest, " \t", &save); tok; tok = strtok_r(NULL, " \t", &save), idx++){
         if(idx == 0){
             if(!strcasecmp(tok, "OFF")) return 0;
-            if(strcasecmp(tok, "ON") != 0) return -1;
-            is_on = 1;
+            if(!strcasecmp(tok, "ON")){
+                is_on = 1;
+            } else {
+                kind = classify_filter_type(tok);
+                if(kind == FLT_UNSUP) return -1;
+                is_on = 1;
+                idx = 1; /* already parsed filter type */
+            }
         } else if(idx == 1){
             kind = classify_filter_type(tok);
             if(kind == FLT_UNSUP) return 0;
         } else if(key){
-            if(parse_double_tok(tok, &v)){
-                if(!strcasecmp(key, "Fc")){ fc = v; have_fc = 1; }
-                else if(!strcasecmp(key, "Gain")){ gain = v; }
-                else if(!strcasecmp(key, "Q")){ if(v > 0.0) q = v; }
-            }
+            apply_filter_kv(key, tok, &have_fc, &fc, &gain, &q, &last_was_fc);
             key = NULL;
-        } else if(!strcasecmp(tok, "Fc") || !strcasecmp(tok, "Gain") || !strcasecmp(tok, "Q")){
-            key = tok;
+        } else {
+            if(last_was_fc && !strcasecmp(tok, "kHz")){
+                fc *= 1000.0;
+                last_was_fc = 0;
+                continue;
+            }
+            last_was_fc = 0;
+
+            char *eq = strchr(tok, '=');
+            if(eq && eq > tok){
+                *eq = 0;
+                if(!strcasecmp(tok, "Fc") || !strcasecmp(tok, "Gain") || !strcasecmp(tok, "Q")){
+                    apply_filter_kv(tok, eq + 1, &have_fc, &fc, &gain, &q, &last_was_fc);
+                    continue;
+                }
+                continue;
+            }
+            size_t tl = strlen(tok);
+            if(tl > 1 && tok[tl - 1] == ':') tok[tl - 1] = 0;
+            if(!strcasecmp(tok, "Fc") || !strcasecmp(tok, "Gain") || !strcasecmp(tok, "Q")){
+                key = tok;
+            }
         }
     }
     if(!is_on || !have_fc || fc <= 0.0) return -1;
@@ -92,26 +159,122 @@ static int parse_filter_line(char *rest, autoeq_band_t *b, int *kind_out){
     return 1;
 }
 
+typedef struct {
+    double freq;
+    double gain;
+} geq_pt_t;
+
+#define GEQ_MAX_PTS 512
+
+static int parse_graphiceq_points(const char *start, const char *end, geq_pt_t *pts, int cap){
+    int n = 0;
+    const char *p = start;
+    while(p < end && n < cap){
+        while(p < end && (*p == ' ' || *p == '\t' || *p == ';')) p++;
+        if(p >= end || *p == '#') break;
+
+        const char *seg_end = p;
+        while(seg_end < end && *seg_end != ';' && *seg_end != '#') seg_end++;
+
+        size_t slen = (size_t)(seg_end - p);
+        if(slen > 0 && slen < 96){
+            char seg[96];
+            memcpy(seg, p, slen);
+            seg[slen] = 0;
+            char *save = NULL, *t;
+            int have_f = 0, have_g = 0;
+            double f = 0.0, g = 0.0;
+            for(t = strtok_r(seg, " \t", &save); t; t = strtok_r(NULL, " \t", &save)){
+                if(!strcasecmp(t, "Hz") || !strcasecmp(t, "dB")) continue;
+                if(!strcasecmp(t, "kHz")){ if(have_f) f *= 1000.0; continue; }
+                double v = 0.0;
+                if(!have_f){
+                    if(parse_freq_tok(t, &v) && v > 0.0){ f = v; have_f = 1; }
+                } else if(!have_g){
+                    if(parse_double_tok(t, &v)){ g = v; have_g = 1; break; }
+                }
+            }
+            if(have_f && have_g && isfinite(f) && f > 0.0 && isfinite(g)){
+                pts[n].freq = f;
+                pts[n].gain = g;
+                n++;
+            }
+        }
+        if(seg_end < end && *seg_end == '#') break;
+        p = seg_end < end ? seg_end + 1 : end;
+    }
+    /* Insertion sort by ascending frequency */
+    for(int i = 1; i < n; i++){
+        geq_pt_t cur = pts[i];
+        int j = i - 1;
+        while(j >= 0 && pts[j].freq > cur.freq){
+            pts[j + 1] = pts[j];
+            j--;
+        }
+        pts[j + 1] = cur;
+    }
+    return n;
+}
+
+static double geq_interp_log(const geq_pt_t *pts, int n, double target_f){
+    if(target_f <= pts[0].freq) return pts[0].gain;
+    if(target_f >= pts[n - 1].freq) return pts[n - 1].gain;
+    for(int i = 0; i + 1 < n; i++){
+        if(target_f >= pts[i].freq && target_f <= pts[i + 1].freq){
+            double lf0 = log(pts[i].freq);
+            double lf1 = log(pts[i + 1].freq);
+            if(lf1 <= lf0) return pts[i].gain;
+            double frac = (log(target_f) - lf0) / (lf1 - lf0);
+            return pts[i].gain + frac * (pts[i + 1].gain - pts[i].gain);
+        }
+    }
+    return pts[n - 1].gain;
+}
+
 int autoeq_parse(const char *text, int include_shelves, autoeq_preset_t *out){
     if(!text || !out) return -1;
     memset(out, 0, sizeof(*out));
 
-    int have_preamp = 0;
     const char *p = text;
+    if((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF){
+        p += 3;
+    }
+
+    int have_preamp = 0;
+    geq_pt_t geq_pts[GEQ_MAX_PTS];
+    int geq_n = 0;
     char line[512];
 
     while(*p){
-        const char *nl = strchr(p, '\n');
-        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        const char *eol = p;
+        while(*eol && *eol != '\n' && *eol != '\r') eol++;
+        const char *next = eol;
+        if(*next == '\r' && next[1] == '\n') next += 2;
+        else if(*next == '\r' || *next == '\n') next += 1;
+
+        const char *lp = p;
+        while(lp < eol && (*lp == ' ' || *lp == '\t')) lp++;
+        p = next;
+
+        if(lp >= eol || *lp == '#') continue;
+
+        if((size_t)(eol - lp) >= 10 && !strncasecmp(lp, "GraphicEQ:", 10)){
+            int got = parse_graphiceq_points(lp + 10, eol, geq_pts, GEQ_MAX_PTS);
+            if(got > 0) geq_n = got;
+            continue;
+        }
+
+        size_t len = (size_t)(eol - lp);
         if(len >= sizeof(line)) len = sizeof(line) - 1;
-        memcpy(line, p, len);
+        memcpy(line, lp, len);
         line[len] = 0;
-        p = nl ? nl + 1 : p + len;
 
         char *s = trim_ws(line);
         if(!s[0] || s[0] == '#') continue;
 
         if(!strncasecmp(s, "Preamp:", 7)){
+            char *hash = strchr(s + 7, '#');
+            if(hash) *hash = 0;
             double v = 0.0;
             char *val = trim_ws(s + 7);
             char *save = NULL, *tok = strtok_r(val, " \t", &save);
@@ -145,6 +308,25 @@ int autoeq_parse(const char *text, int include_shelves, autoeq_preset_t *out){
                 }
             }
         }
+    }
+
+    if(out->count == 0 && out->shelf_count == 0 && geq_n > 0){
+        double max_gain = geq_pts[0].gain;
+        for(int i = 1; i < geq_n; i++){
+            if(geq_pts[i].gain > max_gain) max_gain = geq_pts[i].gain;
+        }
+        if(!have_preamp && max_gain > 0.0){
+            out->preamp_db = clamp_d(-max_gain, -12.0, 0.0);
+            have_preamp = 1;
+        }
+        for(int i = 0; i < AUTOEQ_MAX_BANDS; i++){
+            double g = geq_interp_log(geq_pts, geq_n, (double)STD_FREQS[i]);
+            out->bands[i].freq_hz = STD_FREQS[i];
+            out->bands[i].gain_db = clamp_d(g, -12.0, 12.0);
+            out->bands[i].q = 1.41;
+            out->bands[i].is_shelf = 0;
+        }
+        out->count = AUTOEQ_MAX_BANDS;
     }
 
     if(out->count == 0 && out->shelf_count == 0 && (!have_preamp || fabs(out->preamp_db) < 0.05)){
@@ -380,7 +562,7 @@ void autoeq_display_name_from_filename(const char *filename, char *out, size_t c
     size_t n = strlen(out);
     if(n > 4 && !strcasecmp(out + n - 4, ".txt")){ n -= 4; out[n] = 0; }
     static const char *const SUFFIXES[] = {
-        " ParametricEQ", " FixedBandEQ", " GraphicEQ", "_ParametricEQ", "_FixedBandEQ"
+        " ParametricEQ", " FixedBandEQ", " GraphicEQ", "_ParametricEQ", "_FixedBandEQ", "_GraphicEQ"
     };
     for(size_t i = 0; i < sizeof(SUFFIXES) / sizeof(SUFFIXES[0]); i++){
         size_t sl = strlen(SUFFIXES[i]);

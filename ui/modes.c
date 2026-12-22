@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "screens.h"
+#include "touch_scroll.h"
 #include "theme.h"
 #include "theme_kit.h"
 #include "modes.h"
@@ -98,7 +99,7 @@ int modes_local_init(int with_gadget){
     unsigned gen = ipc_generation();
     if(with_gadget && ui_player_settling()) return -1;
     int r = modes_output_route();
-    if(r != OUT_USB && with_gadget && out_send(OUT_SEQ[r].gadget, with_gadget, gen) != 0) return -1;
+    if(r != OUT_USB && with_gadget && !debug_adb_active() && out_send(OUT_SEQ[r].gadget, with_gadget, gen) != 0) return -1;
     int rc = out_send(OUT_SEQ[r].route, with_gadget, gen) != 0 ? -1 : 0;
     if(rc != 0 && with_gadget) return -1;   /* the boot timer retries the whole init next tick */
     /* the play preamble (with_gadget 0) is best effort like the old inline pair: 0657 8 is attempted whatever 0666 returned */
@@ -412,7 +413,7 @@ void modes_create(lv_obj_t *root){
     lv_obj_set_style_pad_row(col, 6, 0);
     lv_obj_set_scroll_dir(col, LV_DIR_VER);
     ui_setup_scrollbar(col);
-    lv_obj_add_flag(col, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(col);
 
     for(int i=0;i<N_MODES;i++){
         if(MODES[i].action == SOURCE_AIRPLAY && !receiver_available()) continue;

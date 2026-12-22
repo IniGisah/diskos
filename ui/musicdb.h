@@ -42,6 +42,7 @@ typedef struct {
     /* The stock sort codes stored on the row (mdb_load only; 0 when the schema has none): the Artists/Albums/Genres lists
      * order by these exactly as the player's own queries do, so non-Latin names land where stock puts them. */
     int  code_artist, code_album, code_genre, code_group;   /* ARTIST_CODE / ALBUM_CODE / GENRE_CODE / album-artist-or-artist code */
+    int  genre_whole;       /* mdb_load only: genre holds the whole stored GENRE (no ';', it fitted), so code_genre is its own code */
 } mdb_song_t;
 
 /* Load the whole library once (one sqlite3 call). Safe to call repeatedly;
@@ -49,6 +50,8 @@ typedef struct {
 int mdb_load(void);
 int mdb_refresh_external(void); /* requested UI-thread check; 1 if catalogue changed */
 int mdb_catalog_changed(void); /* last successful replacement changed catalogue */
+void mdb_set_before_catalog_replace(void (*before_replace)(void));
+uint64_t mdb_catalog_generation(void); /* changes with the published song and sort data */
 int mdb_load_failed(void);   /* 1 if the last mdb_load hit a DB error (BUSY/IOERR/OOM), not just empty */
 
 int               mdb_song_count(void);
@@ -215,6 +218,7 @@ int  mdb_album_songs(const char *album, const mdb_song_t **out, int cap);
 int  mdb_album_track_ids(const char *album, int *ids, int cap);   /* unsorted IDs, no DB sort (cover lookup) */
 int  mdb_artist_songs(const char *artist, const mdb_song_t **out, int cap);
 int  mdb_genre_songs(const char *genre, const mdb_song_t **out, int cap);
+int  mdb_genre_plan(const char *genre, mdb_plan_t *plan);
 
 /* Case-insensitive substring match on title/artist/album. Returns count. */
 int  mdb_search(const char *q, const mdb_song_t **out, int cap);

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 diskOS contributors */
 #include "screens.h"
+#include "touch_scroll.h"
 #include "wifi.h"
 #include "wifi_logic.h"
 #include "i18n.h"
@@ -9,6 +10,8 @@
 #include "config.h"
 #include "fwcaps.h"
 #include "ipc.h"
+#include "wifiscan.h"
+#include "ui_dialog.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -80,10 +83,10 @@ struct wifi_request {
     int has_key, force_open, hidden;
 };
 struct wifi_snapshot {
-    unsigned epoch, player, toast_seq;
+    unsigned epoch, player, toast_seq, pw_fail_seq;
     int ready, online, seed, reloaded, n, scanning;
     int conn_active, conn_phase;
-    char ssid[64], ip[32], conn_ssid[64], toast[128];
+    char ssid[64], ip[32], conn_ssid[64], toast[128], pw_fail_ssid[64];
     char info[8][64];
     char detail_ssid[64];
     int detail_saved, detail_connected, detail_secured, detail_in_range;
@@ -122,7 +125,9 @@ static void wifi_pm_sync(int radio_up);
 
 static lv_obj_t *g_sw, *g_list;
 static int g_scanning;
+static wifiscan_t g_scan;
 static uint32_t g_scan_due;
+static int g_conn_typed;   /* 1 if current connect attempt carries a typed password */
 /* 0: clean, 1: awaiting outcome, 2: rollback required. Never save in 1 or 2. */
 static int g_conn_dirty;
 static int g_save_pending;  /* verified attempt or sanitation changes awaiting SAVE_CONFIG */
@@ -759,6 +764,7 @@ static void list_msg(const char *m){
     if(!g_list) return;
     g_rendered_valid = 0;
     scan_stop();
+    touch_scroll_model_reset(g_list);
     lv_obj_clean(g_list);
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_t *e = lv_label_create(g_list);
@@ -770,6 +776,7 @@ static void list_msg_scanning(void){
     if(!g_list) return;
     g_rendered_valid = 0;
     scan_stop();
+    touch_scroll_model_reset(g_list);
     lv_obj_clean(g_list);
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_t *row = lv_obj_create(g_list);
@@ -879,12 +886,19 @@ static int wifi_discard_attempt(void){
 }
 static void wifi_scan_snapshot(void);
 static void conn_fail(const char *why){
+    int offer_retry = !why && g_conn_typed && g_conn_ssid[0];
     g_conn_active = 0;
+    g_conn_typed = 0;
     g_conn_phase = CONN_PHASE_IDLE;
     g_conn_err = CONN_ERR_NONE;
     g_sanitize_pending = 1;
     if(wifi_discard_attempt()) g_sanitize_pending = 0;
-    wifi_feedback(why);
+    if(offer_retry && wifi_current()){
+        snprintf(g_work.pw_fail_ssid, sizeof g_work.pw_fail_ssid, "%s", g_conn_ssid);
+        g_work.pw_fail_seq++;
+    } else if(why){
+        wifi_feedback(why);
+    }
     wifi_scan_snapshot();
 }
 static void conn_poll_cb(void *t){
@@ -909,12 +923,12 @@ static void conn_poll_cb(void *t){
         return;
     }
     if(g_conn_err == CONN_ERR_WRONG_KEY){
-        conn_fail("Wrong password");
+        conn_fail(g_conn_typed ? NULL : "Wrong password");
         return;
     }
     char nl[2048]; run_cap(WCLI "list_networks 2>/dev/null", nl, sizeof nl);
     if(wifi_net_temp_disabled(nl, g_conn_id)){
-        conn_fail("Wrong password");
+        conn_fail(g_conn_typed ? NULL : "Wrong password");
         return;
     }
     if(g_conn_err == CONN_ERR_ASSOC_REJECT && wifi_elapsed(g_conn_start) > 10000){
@@ -1045,6 +1059,7 @@ static void wifi_connect(const char *ssid, const char *key, int force_open, int 
     if(why){ g_sanitize_pending = !wifi_discard_attempt(); wifi_feedback(why); return; }
     snprintf(g_conn_ssid, sizeof g_conn_ssid, "%s", ssid);
     g_conn_id = id;
+    g_conn_typed = (key && key[0] && !force_open);
     g_conn_start = wifi_now();
     g_conn_phase = CONN_PHASE_ASSOC;
     g_conn_err = CONN_ERR_NONE;
@@ -1088,6 +1103,60 @@ static void wifi_disconnect_now(void){
 }
 
 static void psk_done(const char *text){ if(text && *text) wifi_submit_connect(g_pending_ssid,text); }
+
+/* ---- a typed password failed: "Couldn't connect" dialog ---- */
+static lv_obj_t *g_pwfail_dlg;
+static char g_pwfail_ssid[64];
+static unsigned g_pwfail_epoch, g_pwfail_player;
+static int pwfail_current(void){
+    return g_pwfail_epoch == atomic_load(&g_intent_epoch) &&
+           g_pwfail_player == ipc_generation();
+}
+static void wifi_pw_fail_close(void){
+    if(g_pwfail_dlg){ lv_obj_t *d = g_pwfail_dlg; g_pwfail_dlg = NULL; lv_obj_delete_async(d); }
+}
+static void wifi_ask_password(const char *ssid){
+    snprintf(g_pending_ssid, sizeof g_pending_ssid, "%s", ssid);
+    char prompt[160]; snprintf(prompt, sizeof prompt, tr("Password for %s"), ssid);
+    kbinput_open_password(prompt, "", psk_done);
+}
+static void pwfail_cancel_cb(lv_event_t *e){
+    if(lv_event_get_code(e) == LV_EVENT_CLICKED) wifi_pw_fail_close();
+}
+static void pwfail_retry_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED || !g_pwfail_dlg) return;
+    wifi_pw_fail_close();
+    if(screen_current() != SCR_WIFI || !wifi_control_on() || kbinput_active() ||
+       !ui_screen_backlight_on() || !pwfail_current()) return;
+    wifi_ask_password(g_pwfail_ssid);
+}
+static void wifi_pw_fail_open(const char *ssid){
+    wifi_pw_fail_close();
+    g_pwfail_epoch = g_view.epoch;
+    g_pwfail_player = g_view.player;
+    if(!pwfail_current()) return;
+    snprintf(g_pwfail_ssid, sizeof g_pwfail_ssid, "%s", ssid);
+    ui_dialog_cfg_t cfg = { .width = 296, .margin = 4, .scrim = 1, .actions = 1, .fit_width = 1 };
+    ui_dialog_t d = ui_dialog_create(lv_layer_top(), &cfg);
+    g_pwfail_dlg = d.scrim;
+    ui_on(g_pwfail_dlg, pwfail_cancel_cb, LV_EVENT_CLICKED, NULL, "wifi.pw_cancel", UI_CORE);
+    lv_obj_t *t = ui_dialog_label(&d, tr("Couldn't connect"));
+    lv_obj_set_style_text_font(t, TF(UI_16), 0);
+    lv_obj_set_style_text_color(t, TC(TEXT_PRIMARY), 0);
+    char body[192];
+    snprintf(body, sizeof body, tr("Check the password for %s and try again."), ssid);
+    lv_obj_t *b = ui_dialog_label(&d, body);
+    lv_obj_set_style_text_font(b, TF(USER_14), 0);
+    lv_obj_set_style_text_color(b, TC(TEXT_MUTED), 0);
+    ui_dialog_button(&d, tr("Cancel"), THEME_CLR_TEXT_SECONDARY, pwfail_cancel_cb, "wifi.pw_cancel");
+    ui_dialog_button(&d, tr("Try again"), THEME_CLR_ACCENT_EMPHASIS, pwfail_retry_cb, "wifi.pw_retry");
+    ui_dialog_finalize(&d);
+}
+static void wifi_pw_fail_notice(const char *ssid, int page){
+    if(!wifi_control_on()) return;
+    if(page == SCR_WIFI && !kbinput_active() && ui_screen_backlight_on()) wifi_pw_fail_open(ssid);
+    else ui_toast(tr("Couldn't connect - check the password"));
+}
 static void hidden_psk_done(const char *text){
     if(!text) return;
     if(!text[0]) wifi_submit_connect_opts(g_pending_ssid, NULL, 1, 1);
@@ -1143,7 +1212,7 @@ void wifi_info_create(lv_obj_t *root){
     lv_obj_set_flex_align(g_info_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_scroll_dir(g_info_list, LV_DIR_VER);
     ui_setup_scrollbar(g_info_list);
-    lv_obj_add_flag(g_info_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_info_list);
 }
 
 lv_obj_t *wifi_info_scroller(void){ return g_info_list; }
@@ -1241,6 +1310,7 @@ static void info_value(unsigned row, const char *value){
 }
 static void wifi_info_build(void){
     if(!g_info_list) return;
+    touch_scroll_model_reset(g_info_list);
     lv_obj_clean(g_info_list);
     g_info_count = 0;
     memset(g_info_values, 0, sizeof g_info_values);
@@ -1704,7 +1774,7 @@ void wifi_create(lv_obj_t *root){
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_scroll_dir(g_list, LV_DIR_VER);
     ui_setup_scrollbar(g_list);
-    lv_obj_add_flag(g_list, LV_OBJ_FLAG_SCROLL_MOMENTUM);
+    touch_scroll_attach(g_list);
 }
 
 lv_obj_t *wifi_scroller(void){ return g_list; }
@@ -1854,7 +1924,8 @@ static void wifi_scan_start(void){
     wifi_pm_sync(1);
     char out[64]; run_cap(WCLI "scan 2>/dev/null", out, sizeof out);
     if(!wifi_reply_ok(out) && !strstr(out,"FAIL-BUSY")){ wifi_feedback("Couldn't scan Wi-Fi"); return; }
-    g_scanning = 1; g_scan_due = wifi_now() + 2500;
+    wifiscan_start(&g_scan, wifi_now());
+    g_scanning = 1; g_scan_due = wifiscan_due(&g_scan);
 }
 static void wifi_snapshot_read(void){
     char status[2048], signal[512], gw[32], *p;
@@ -1886,6 +1957,7 @@ static void wifi_snapshot_read(void){
 }
 static void wifi_scan_snapshot(void){
     if(!wifi_list_ready()){
+        wifiscan_cancel(&g_scan);
         g_scanning = 0; wifi_scan_requested = 1; wifi_scan_retry_due = wifi_now() + 2500;
         return;
     }
@@ -1904,6 +1976,7 @@ static void wifi_scan_snapshot(void){
                                g_conn_active ? g_conn_ssid : "", g_work.nets);
     free(buf); free(saved);
     g_scanning = 0;
+    if(!wifiscan_busy(&g_scan)) g_scan_due = wifi_now();
 }
 /* Loss of monitor/control sockets only closes sockets and resets retry timers;
  * it must NOT tear down a healthy LEASE_READY connection. */
@@ -1952,7 +2025,10 @@ static int wifi_monitor_drain(void){
         if(strstr(b, "CTRL-EVENT-CONNECTED")){
             if(g_conn_active) g_conn_phase = CONN_PHASE_DHCP;
         }
-        if(strstr(b, "CTRL-EVENT-SCAN-RESULTS") && g_scanning) g_scan_due = wifi_now();
+        if(strstr(b, "CTRL-EVENT-SCAN-RESULTS") && wifiscan_busy(&g_scan)){
+            wifiscan_event(&g_scan);
+            g_scan_due = wifiscan_due(&g_scan);
+        }
     }
     if(changed) wifi_lease_retry_reset();
     return changed;
@@ -2004,6 +2080,7 @@ static void wifi_power_apply(void){
             if(system("/usr/bin/wifi_up.sh >/dev/null 2>&1 &") == 0) g_wifi_last_start = wifi_now();
         g_sanitize_pending = 1;
     }else{
+        wifiscan_cancel(&g_scan);
         g_scanning = 0; wifi_scan_requested = 0; wifi_discard_attempt(); wifi_lease_step();
         system("[ -x /usr/data/bin/diskos-web.sh ] && /bin/sh /usr/data/bin/diskos-web.sh stop >/dev/null 2>&1");
         system("/usr/bin/wifi_down.sh >/dev/null 2>&1"); g_wifi_last_start = 0;
@@ -2171,7 +2248,16 @@ static int wifi_worker_step(struct wifi_worker_state *state){
             if(wifi_list_ready()){ wifi_scan_requested = 0; wifi_scan_start(); }
             else wifi_scan_retry_due = wifi_now() + 2500;
         }
-        if(g_scanning && (int32_t)(wifi_now() - g_scan_due) >= 0){ wifi_scan_snapshot(); refresh = 1; }
+        if(g_scanning && (int32_t)(wifi_now() - g_scan_due) >= 0){
+            int act = wifiscan_tick(&g_scan, wifi_now());
+            if(act != WIFISCAN_NONE){
+                wifi_scan_snapshot();
+                if(act == WIFISCAN_FINAL) wifiscan_finish(&g_scan, wifi_now(), g_work.n > 0);
+                refresh = 1;
+            }
+            g_scanning = wifiscan_busy(&g_scan);
+            if(g_scanning) g_scan_due = wifiscan_due(&g_scan);
+        }
         if(g_conn_active && (refresh || (int32_t)(wifi_now() - state->conn) >= 0)){
             conn_poll_cb(NULL); state->conn = wifi_now() + 1000; refresh = 1;
         }
@@ -2308,6 +2394,7 @@ static void scan_fill(void){
 
     int32_t scroll_y = lv_obj_get_scroll_y(g_list);
     scan_stop();
+    touch_scroll_model_reset(g_list);
     lv_obj_clean(g_list);
     lv_obj_set_flex_align(g_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 
@@ -2353,9 +2440,10 @@ void wifi_supervise(void){
     pthread_mutex_lock(&wifi_mu); ready = wifi_mail_ready; mail = g_mail; wifi_mail_ready = 0; pthread_mutex_unlock(&wifi_mu);
     if(!lit){ scan_stop(); rescan_spin_set(0); }
     if(!ready || mail.epoch != atomic_load(&g_intent_epoch) || mail.player != ipc_generation()) return;
-    unsigned toast = g_view.toast_seq; g_view = mail;
+    unsigned toast = g_view.toast_seq, pwfail = g_view.pw_fail_seq; g_view = mail;
     if(mail.seed >= 0 && cfg_get_int("wifi_on", -1) < 0) cfg_set_int("wifi_on", mail.seed);
-    if(mail.toast_seq != toast && mail.toast[0]) ui_toast(tr(mail.toast));
+    if(mail.pw_fail_seq != pwfail && mail.pw_fail_ssid[0]) wifi_pw_fail_notice(mail.pw_fail_ssid, page);
+    else if(mail.toast_seq != toast && mail.toast[0]) ui_toast(tr(mail.toast));
     if(lit){
         if(page == SCR_WIFI) scan_fill();
         if(page == SCR_WIFI_INFO) wifi_info_refresh();

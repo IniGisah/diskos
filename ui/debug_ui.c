@@ -14,6 +14,7 @@
 #include <crypt.h>
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/mount.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <net/if.h>
@@ -59,6 +60,51 @@ static int adb_udc_bound(void){
 
 static int adb_gadget_present(void){
     return access(ADB_GADGET_DIR, F_OK) == 0;
+}
+
+int debug_adb_active(void){
+    if(!fw_has_adb()) return 0;
+    return g_adb_pending == 1 || adb_udc_bound() || adb_gadget_present();
+}
+
+/* Mirror V2.73 mq_player's adb_stop() (0x48a764) without unmounting /sys/kernel/config.
+ * Needed when an orphaned adb_demo directory survives a restart: mq_player's RAM-only
+ * prev_usb_mode starts at 0, so 0642000C0000 is treated as a no-op and never runs adb_stop(). */
+static void adb_cleanup_orphan(void){
+    if(adb_gadget_present()){
+        FILE *f = fopen(ADB_UDC_PATH, "w");
+        if(f) fclose(f);
+    }
+    char *k1[] = { "killall", "adbd", NULL };
+    char *k2[] = { "killall", "adbserver.sh", NULL };
+    ui_run_bounded(k1, 2000);
+    ui_run_bounded(k2, 2000);
+
+    umount2("/dev/usb-ffs/adb", MNT_DETACH);
+    umount("/dev/usb-ffs/adb");
+
+    unlink("/sys/kernel/config/usb_gadget/adb_demo/configs/c.1/gser.0");
+    unlink("/sys/kernel/config/usb_gadget/adb_demo/configs/c.1/ffs.adb");
+    rmdir("/sys/kernel/config/usb_gadget/adb_demo/functions/gser.0");
+    rmdir("/sys/kernel/config/usb_gadget/adb_demo/functions/ffs.adb");
+    rmdir("/sys/kernel/config/usb_gadget/adb_demo/configs/c.1/strings/0x409");
+    rmdir("/sys/kernel/config/usb_gadget/adb_demo/configs/c.1");
+    rmdir("/sys/kernel/config/usb_gadget/adb_demo/strings/0x409");
+    rmdir("/sys/kernel/config/usb_gadget/adb_demo");
+
+    umount2("/dev/usb-ffs/adb", MNT_DETACH);
+    rmdir("/dev/usb-ffs/adb");
+    rmdir("/dev/usb-ffs");
+}
+
+void debug_adb_teardown_sync(void){
+    if(!fw_has_adb() || (!adb_udc_bound() && !adb_gadget_present())) return;
+    if(ipc_player_ready()) ipc_send_cmd("0642000C0000");
+    for(int i = 0; i < 15; i++){
+        if(!adb_udc_bound() && !adb_gadget_present()) return;
+        usleep(100000);
+    }
+    if(adb_udc_bound() || adb_gadget_present()) adb_cleanup_orphan();
 }
 
 static int has_diskos_debug_sh(void){
@@ -306,12 +352,23 @@ static void adb_poll_cb(lv_timer_t *t){
         g_adb_failed = 0;
         adb_timer_stop();
         refresh();
-    } else if(++g_adb_ticks >= 20){
+    } else if(++g_adb_ticks >= 30){
         if(g_adb_pending == 1 && !bound) g_adb_failed = 1;
         else if(g_adb_pending == 2 && (bound || present)) g_adb_failed = 1;
         g_adb_pending = 0;
         adb_timer_stop();
         refresh();
+    } else if(g_adb_pending == 2 && g_adb_ticks == 4 && present){
+        /* mq_player ignored 0642000C0000 (e.g., prev_usb_mode already 0 after restart): tear down orphan gadget */
+        adb_cleanup_orphan();
+        bound = adb_udc_bound();
+        present = adb_gadget_present();
+        if(!bound && !present){
+            g_adb_pending = 0;
+            g_adb_failed = 0;
+            adb_timer_stop();
+            refresh();
+        }
     }
 }
 
@@ -333,6 +390,10 @@ static void toggle_adb(void){
     } else {
         if(!ipc_player_ready()){
             lv_label_set_text(g_warn, "Player not ready - try again");
+            return;
+        }
+        if(!ipc_confirmed_snapshot(NULL)){
+            lv_label_set_text(g_warn, "Player starting - try again");
             return;
         }
         if(usb_mode_active() || ui_source_switch_pending()){
