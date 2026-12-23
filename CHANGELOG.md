@@ -4,6 +4,22 @@ All notable changes to diskOS are documented here.
 
 Entries follow the Keep a Changelog format, with Added, Changed, and Fixed categories where applicable.
 
+## [1.9.1] - 2026-12-23
+
+Patch release adding full-duplex **LHDC-V5** Bluetooth audio (`a2dp-source` TX + `a2dp-sink` RX, up to **192 kHz / 24-bit**) along with the `bluealsa-cli` compatibility shim and updated UI, installer, and App Edition packaging.
+
+### Added
+
+- **LHDC-V5 Full-Duplex Bluetooth Audio** (`payload/bluealsa-custom`, `payload/bluealsa`, `build/build-bluealsa.sh`): Integrated `LHDC-V5-Encoder` and `LHDC-V5-Decoder` (Apache-2.0) with RX up to 192 kHz / `S32_4LE` and TX defaulting to 500 kbps (`LHDC_QUALITY_MID`), verified live on Snowsky Disc hardware (with optional `/usr/data/bt_lhdc_quality` and `/usr/data/bt_lhdc_tx_rate` overrides).
+- **`bluealsa-cli` Compatibility Shim** (`payload/bluealsa-cli`): Intercepts `bluealsa-cli info` ahead of `/usr/bin/bluealsa-cli` via `PATH` and translates `Selected codec: LHDC-V5` to `LDAC` only for `mq_player` so stock firmware accepts LHDC-V5 RX streams while leaving all other callers untouched.
+- **UI LHDC-V5 Codec Support** (`ui/screens.h`, `ui/bt_codec_observe.h`, `ui/bt_codec_observe.c`, `ui/bt_tx_logic.h`, `ui/bt_rx_logic.h`, `ui/bt_prepare.c`, `ui/bt.c`, `ui/modelock.c`, `ui/tests/bt_test.c`): Added `LHDC-V5` codec selection and status display for both TX and RX while preserving existing Low Latency codec indices.
+- **Licensing & Docs** (`licenses/Apache-2.0-LHDC-V5.txt`, `NOTICE.md`, `docs/HARDWARE.md`, `docs/COMMAND_MAP.md`): Added Apache-2.0 license text for LHDC-V5 encoder/decoder and updated attribution and technical references.
+
+### Changed
+
+- **Installer & App Edition Packaging** (`diskos_installer/imagebuild.py`, `diskos_installer/__main__.py`, `build/build-app-pkg.sh`, `app_pkg/diskos-app-run`, `build/stage-release.sh`, `build/verify_git_blobs.py`, `tests/test_windows_release_inventory.py`): Bundled `payload/bluealsa-cli` alongside `bluealsa` and `bluealsa-custom`.
+- **Version Bump to 1.9.1** (`ui/version.h`, `diskos_installer/__init__.py`, `README.md`, `docs/`): Bumped release version to `1.9.1` and rebuilt `payload/mq_ui`, `payload/mq_ui.manifest`, and `build/dist/diskos-v273-app.zip`.
+
 ## [1.9.0] - 2026-12-22
 
 Major release adding **FiiO Snowsky Disc V2.73** firmware support (alongside V2.09 / V2.28 / V2.40 / V2.57), selective **upstream diskOS 1.3.0** (`af51045`) updates, a **30 / 60 FPS** rendering selector with interactive touch-following scrolling and Home transition snapshot freezing, **custom PNG icons** for installed apps, **Polish (`LANG_PL`)** localization, upgraded installer progress/safety, and ADB transport across developer scripts.

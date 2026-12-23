@@ -8,7 +8,7 @@
 ### A custom round-screen interface and firmware for the FiiO Snowsky Disc
 
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-3D424B?style=flat-square)](docs/INSTALL.md#host-support)
-[![Release](https://img.shields.io/badge/release-v1.9.0-blue?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.9.1-blue?style=flat-square)](CHANGELOG.md)
 [![Upstream](https://img.shields.io/badge/upstream-diskOS%201.3.0-green?style=flat-square)](https://github.com/b0hemia/diskos)
 [![Device](https://img.shields.io/badge/device-FiiO%20Snowsky%20Disc-E06C75?style=flat-square)](docs/HARDWARE.md)
 [![Firmware](https://img.shields.io/badge/stock%20firmware-V2.09%20%7C%20V2.28%20%7C%20V2.40%20%7C%20V2.57%20%7C%20V2.73-4E9A06?style=flat-square)](docs/INSTALL.md#requirements)
@@ -35,6 +35,10 @@ The installer builds the system image locally on your host computer using an off
 ## Differences from Upstream
 
 This fork builds upon upstream [b0hemia/diskos v1.3.0](https://github.com/b0hemia/diskos), preserving all upstream capabilities (Snowsky Disc V2.73 support, third-party apps, low-battery safe turn-off countdown, sort tags, WAV tags, Gurmukhi/Devanagari/Urdu/Hebrew text shaping, 4 GiB shared cover cache, Beam to Cast/AirPlay, AirPlay Receiving, custom image screensavers, and network device renaming) while introducing significant enhancements to audio routing, Bluetooth workflows, wireless management, power stability, and round-screen ergonomics:
+
+### LHDC-V5 Full-Duplex Bluetooth Audio (v1.9.1)
+- **LHDC-V5 TX & RX (up to 192 kHz / 24-bit)**: Integrated `LHDC-V5-Encoder` and `LHDC-V5-Decoder` (Apache-2.0) into `payload/bluealsa-custom` with full `a2dp-source` (TX, 500 kbps default) and `a2dp-sink` (RX, `S32_4LE` straight into the dual CS43131 DACs) support, plus optional runtime overrides (`/usr/data/bt_lhdc_quality`, `/usr/data/bt_lhdc_tx_rate`).
+- **`mq_player` Codec Compatibility Shim & UI Support**: Added `payload/bluealsa-cli` to translate `Selected codec: LHDC-V5` for stock `mq_player`'s hardcoded codec check, updated `payload/bluealsa` codec selection flags, and added `LHDC-V5` support across the Bluetooth UI (`ui/bt*.{c,h}`, `ui/screens.h`, `ui/modelock.c`).
 
 ### V2.73 Support, 60 FPS Motion & Custom App Icons (v1.9.0)
 - **FiiO Snowsky Disc V2.73 & App Edition**: Full V2.73 IPC (`a202` / `06d5`) compatibility, key-based Now Playing parsing with state validation, mode switching fixes, and safe App Edition launching.

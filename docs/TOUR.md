@@ -1,4 +1,4 @@
-# A tour of diskOS v1.9.0
+# A tour of diskOS v1.9.1
 
 diskOS is a touch interface for the FiiO Snowsky Disc's 360x360 screen. Local playback uses the player supplied by the installed stock firmware; Beam plays through the selected receiver. The available player controls differ on V2.09, V2.28, V2.40, V2.57, and V2.73; unavailable firmware-specific controls say "Not on this firmware". AirPlay Receiving is offered on V2.40, V2.57, and V2.73.
 

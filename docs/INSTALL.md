@@ -1,11 +1,11 @@
-# Install diskOS v1.9.0 (upstream 1.3.0)
+# Install diskOS v1.9.1 (upstream 1.3.0)
 
 [Home](../README.md) | [Tour](TOUR.md) | [Privacy](PRIVACY.md)
 
 > [!CAUTION]
 > Flashing replaces the Disc's system software. Stored data is not wiped, and the SD card is not changed. Back up the card and keep a copy of the saved stock image on separate storage. Use a reliable USB cable, keep it connected, and keep the computer awake until flashing finishes. An interrupted flash may require [mask-ROM recovery](#restore-stock-and-recover).
 
-The installer builds an image locally from an official FiiO firmware archive. Select the version already on your Disc, then use **Get firmware** to download and verify its ZIP, or **Browse...** for a matching local copy. It accepts V2.09, V2.28, V2.40, V2.57, and V2.73. This release installs diskOS **v1.9.0** (synchronized selectively with upstream v1.3.0), bundling the custom UI (`mq_ui`), Web UI remote daemon (`diskos-webd`), and custom BlueALSA (`bluealsa-custom`). See [Upgrading to v1.9.0](#upgrading-to-v190) for the update scope.
+The installer builds an image locally from an official FiiO firmware archive. Select the version already on your Disc, then use **Get firmware** to download and verify its ZIP, or **Browse...** for a matching local copy. It accepts V2.09, V2.28, V2.40, V2.57, and V2.73. This release installs diskOS **v1.9.1** (synchronized selectively with upstream v1.3.0), bundling the custom UI (`mq_ui`), Web UI remote daemon (`diskos-webd`), and custom BlueALSA (`bluealsa-custom`) with LHDC-V5 TX/RX support. See [Upgrading to v1.9.1](#upgrading-to-v191) for the update scope.
 
 ## Requirements
 
@@ -323,6 +323,10 @@ guessed block or bypass a refusal. If you cannot establish the matching firmware
 keep the logs and get help. The Linux installer also accepts
 `restore-stock --firmware <zip>` with the same matching firmware.
 
+## Upgrading to v1.9.1
+
+diskOS v1.9.1 adds full-duplex **LHDC-V5** Bluetooth audio (`a2dp-source` TX + `a2dp-sink` RX, up to 192 kHz / 24-bit, 500 kbps TX default) and the `bluealsa-cli` compatibility shim on top of v1.9.0.
+
 ## Upgrading to v1.9.0
 
 diskOS v1.9.0 adds FiiO Snowsky Disc **V2.73** firmware support, selective upstream **1.3.0** enhancements (Ogg artwork, ReplayGain, MaxVol, Song Info diagnostics, payload hardening), a 30/60 FPS selector with smooth touch-following scrolling and Home backdrop snapshots, custom PNG app icons, Polish (`LANG_PL`) localization, and installer upgrade-path guidance with verbose progress output.
@@ -347,7 +351,7 @@ saved stock image first. The installer accepts only unmodified official V2.09, V
 V2.57 firmware. Before writing, it checks that the Disc's kernel and recovery match the selected
 firmware. The saved stock image remains available for restore.
 
-The v1.9.0 release image includes the diskOS release key by default.
+The v1.9.1 release image includes the diskOS release key by default.
 Settings > Device > Update diskOS checks for a newer signed release and updates only the diskOS app,
 not stock firmware or the whole flashed image. After a trial update, choose Keep or Go back;
 a broken update rolls back automatically. Settings > Device > Allow diskOS Updates can stop
@@ -387,7 +391,7 @@ when a new playlist is created. Keep a copy of important playlists before downgr
 
 - **Linux x86-64:** supported.
 - **macOS, Apple Silicon:** use the self-contained release app; no separate runtime or tool installation.
-- **Windows 10/11 x64:** use the complete flash-enabled v1.9.0 release ZIP. It includes the runtime and native tools; only Disc driver setup asks for administrator approval. Source runs require a development opt-in to flash; use the release ZIP for normal installation.
+- **Windows 10/11 x64:** use the complete flash-enabled v1.9.1 release ZIP. It includes the runtime and native tools; only Disc driver setup asks for administrator approval. Source runs require a development opt-in to flash; use the release ZIP for normal installation.
 - **macOS, Intel:** build the native tools with `vendor/setup-macos.sh` (Homebrew build dependencies required).
 
 **Image builds work on the default case-insensitive macOS filesystem.** The installer creates
