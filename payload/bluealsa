@@ -82,12 +82,14 @@ fi
 # Detect requested profiles before rewriting positional arguments
 HAS_SOURCE=0
 HAS_SINK=0
+HAS_HFP=0
 HAS_LDAC_ABR=0
 HAS_LDAC_QUAL=0
 for arg in "$@"; do
     case "$arg" in
         *a2dp-source*)    HAS_SOURCE=1 ;;
         *a2dp-sink*)      HAS_SINK=1 ;;
+        *hfp-*)           HAS_HFP=1 ;;
         --ldac-abr)       HAS_LDAC_ABR=1 ;;
         --ldac-quality=*) HAS_LDAC_QUAL=1 ;;
     esac
@@ -110,6 +112,27 @@ while [ "$orig_count" -gt 0 ]; do
         continue
     fi
     case "$arg" in
+        --profile=hfp-ag)
+            if [ "$IS_TX" -eq 0 ]; then
+                set -- "$@" "--profile=hfp-hf"
+            else
+                set -- "$@" "$arg"
+            fi
+            ;;
+        -p|--profile)
+            if [ "$IS_TX" -eq 0 ] && [ "$orig_count" -gt 0 ]; then
+                next_arg=$1
+                shift
+                orig_count=$((orig_count - 1))
+                if [ "$next_arg" = "hfp-ag" ]; then
+                    set -- "$@" "--profile=hfp-hf"
+                else
+                    set -- "$@" "$arg" "$next_arg"
+                fi
+            else
+                set -- "$@" "$arg"
+            fi
+            ;;
         --codec=*)
             ;;
         -c|--codec)
@@ -131,6 +154,9 @@ if [ "$HAS_SOURCE" -eq 0 ] && [ "$HAS_SINK" -eq 0 ]; then
 fi
 
 if [ "$IS_TX" -eq 1 ]; then
+    if [ "$HAS_HFP" -eq 0 ]; then
+        set -- "$@" "--profile=hfp-ag"
+    fi
     TX_LDAC_QUAL="standard"
     if [ -f /usr/data/bt_ldac_quality ]; then
         q="$(cat /usr/data/bt_ldac_quality 2>/dev/null | tr -d '\r\n ')"

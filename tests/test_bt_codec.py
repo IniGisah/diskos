@@ -114,7 +114,7 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIsNotNone(custom_out)
         self.assertIn(
-            "COUNT=13|-S|--note=hello world|--glob=*|--profile=a2dp-source|--sbc-quality=medium|--ldac-abr|--ldac-quality=standard|--codec=sbc|--codec=aac|--codec=aptX|--codec=aptX-HD|--codec=ldac|--codec=LHDC-V5",
+            "COUNT=14|-S|--note=hello world|--glob=*|--profile=a2dp-source|--profile=hfp-ag|--sbc-quality=medium|--ldac-abr|--ldac-quality=standard|--codec=sbc|--codec=aac|--codec=aptX|--codec=aptX-HD|--codec=ldac|--codec=LHDC-V5",
             custom_out,
         )
         self.assertNotIn("--profile=a2dp-sink", custom_out)
@@ -130,6 +130,7 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIsNotNone(custom_out)
         self.assertIn("--sbc-quality=medium", custom_out)
+        self.assertIn("--profile=hfp-ag", custom_out)
         self.assertIn("--ldac-quality=high", custom_out)
         self.assertNotIn("--ldac-quality=standard", custom_out)
 
@@ -141,6 +142,8 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         rx_args = ["-S", "--device=hci0", "--profile=a2dp-sink", "-p", "hfp-ag"]
         res3, _, custom_out3 = self.run_wrapper(rx_args, custom_exists=True, tx_ldac_quality="high")
         self.assertEqual(res3.returncode, 0, res3.stderr)
+        self.assertIn("--profile=hfp-hf", custom_out3)
+        self.assertNotIn("hfp-ag", custom_out3)
         self.assertIn("--ldac-quality=standard", custom_out3)
         self.assertNotIn("--sbc-quality=medium", custom_out3)
 
@@ -150,6 +153,8 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIsNotNone(custom_out)
         self.assertIn("--profile=a2dp-sink", custom_out)
+        self.assertIn("--profile=hfp-hf", custom_out)
+        self.assertNotIn("hfp-ag", custom_out)
         self.assertNotIn("--profile=a2dp-source", custom_out)
         self.assertIn("--ldac-abr", custom_out)
         self.assertIn("--ldac-quality=standard", custom_out)
