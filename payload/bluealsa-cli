@@ -1,0 +1,49 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (c) 2026 diskOS contributors
+# /opt/diskos/bin/bluealsa-cli: Interceptor wrapper for bluealsa-cli on diskOS.
+#
+# Stock mq_player calls `bluealsa-cli info` on BT Receiver (a2dp-sink) PCMs and
+# parses `Selected codec: %9s` against a hardcoded list (SBC, AAC, aptX, aptX-HD,
+# LDAC). When it sees `LHDC-V5`, it rejects the stream with `incomplete bt sink
+# parameters` and never opens ALSA.
+#
+# Only when invoked by mq_player for `info`, translate `Selected codec: LHDC-V5`
+# to `Selected codec: LDAC` so mq_player opens the S32_LE / 2ch / up-to-192 kHz
+# stream normally. All other callers (mq_ui, shell, scripts) see real output.
+
+REAL_BIN="${DISKOS_REAL_BLUEALSA_CLI:-/usr/bin/bluealsa-cli}"
+if [ ! -x "$REAL_BIN" ]; then
+    echo "bluealsa-cli: real executable not found: $REAL_BIN" >&2
+    exit 127
+fi
+
+is_info=0
+for a in "$@"; do
+    if [ "$a" = "info" ]; then
+        is_info=1
+        break
+    fi
+done
+
+if [ "$is_info" -eq 1 ]; then
+    is_player=0
+    if [ "${DISKOS_BLUEALSA_CLI_FAKE_CALLER:-}" = "mq_player" ]; then
+        is_player=1
+    else
+        p="$PPID"
+        c1=$(cat "/proc/$p/comm" 2>/dev/null || true)
+        p2=$(awk '/^PPid:/{print $2}' "/proc/$p/status" 2>/dev/null || true)
+        c2=$(cat "/proc/$p2/comm" 2>/dev/null || true)
+        if [ "$c1" = "mq_player" ] || [ "$c2" = "mq_player" ]; then
+            is_player=1
+        fi
+    fi
+
+    if [ "$is_player" -eq 1 ]; then
+        "$REAL_BIN" "$@" | sed 's/^Selected codec: LHDC-V5/Selected codec: LDAC/'
+        exit $?
+    fi
+fi
+
+exec "$REAL_BIN" "$@"

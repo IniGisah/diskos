@@ -114,7 +114,7 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertIsNotNone(custom_out)
         self.assertIn(
-            "COUNT=12|-S|--note=hello world|--glob=*|--profile=a2dp-source|--sbc-quality=medium|--ldac-abr|--ldac-quality=standard|--codec=sbc|--codec=aac|--codec=aptX|--codec=aptX-HD|--codec=ldac",
+            "COUNT=13|-S|--note=hello world|--glob=*|--profile=a2dp-source|--sbc-quality=medium|--ldac-abr|--ldac-quality=standard|--codec=sbc|--codec=aac|--codec=aptX|--codec=aptX-HD|--codec=ldac|--codec=LHDC-V5",
             custom_out,
         )
         self.assertNotIn("--profile=a2dp-sink", custom_out)
@@ -153,7 +153,7 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertNotIn("--profile=a2dp-source", custom_out)
         self.assertIn("--ldac-abr", custom_out)
         self.assertIn("--ldac-quality=standard", custom_out)
-        for codec in ("sbc", "aac", "aptX", "aptX-HD", "ldac"):
+        for codec in ("sbc", "aac", "aptX", "aptX-HD", "ldac", "LHDC-V5"):
             self.assertIn(f"--codec={codec}", custom_out)
 
     def test_wrapper_is_executable(self):
@@ -297,8 +297,43 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertIn(b"/A2DP/aptXHD/sink", data)
         self.assertIn(b"/A2DP/LDAC/source", data)
         self.assertIn(b"/A2DP/LDAC/sink", data)
+        self.assertIn(b"/A2DP/LHDCV5/source", data)
+        self.assertIn(b"/A2DP/LHDCV5/sink", data)
         self.assertIn(b"libaptx.so", data)
         self.assertIn(b"libaptxHD.so", data)
+
+    def test_rx_codec_lhdc_v5_selection_and_ll_override(self):
+        args = ["-S", "--device=hci0", "--profile=a2dp-sink", "-p", "hfp-ag"]
+        res, _, custom_out = self.run_wrapper(args, ll_enabled=False, custom_exists=True, rx_codec="LHDC-V5")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--codec=LHDC-V5", custom_out)
+        self.assertIn("--codec=-ldac", custom_out)
+        self.assertIn("--codec=-aac", custom_out)
+        res_ll, _, custom_ll = self.run_wrapper(args, ll_enabled=True, custom_exists=True, rx_codec="LHDC-V5")
+        self.assertEqual(res_ll.returncode, 0, res_ll.stderr)
+        self.assertIn("--codec=sbc", custom_ll)
+        self.assertIn("--codec=-LHDC-V5", custom_ll)
+
+    def test_bluealsa_cli_wrapper_translates_only_for_mq_player(self):
+        cli_wrapper = PAYLOAD / "bluealsa-cli"
+        self.assertTrue(cli_wrapper.is_file(), "payload/bluealsa-cli missing")
+        self.assertTrue(cli_wrapper.stat().st_mode & stat.S_IXUSR, "payload/bluealsa-cli not executable")
+        fake_real = self.usr_bin / "bluealsa-cli"
+        fake_real.write_text(
+            "#!/bin/sh\n"
+            "printf 'Transport: A2DP-sink\\nSampling: 192000 Hz\\nSelected codec: LHDC-V5\\n'\n"
+        )
+        fake_real.chmod(0o755)
+        env = os.environ.copy()
+        env["DISKOS_REAL_BLUEALSA_CLI"] = str(fake_real)
+        r_normal = subprocess.run([str(cli_wrapper), "info", "/org/bluealsa/pcm"], env=env, capture_output=True, text=True)
+        self.assertEqual(r_normal.returncode, 0, r_normal.stderr)
+        self.assertIn("Selected codec: LHDC-V5", r_normal.stdout)
+        env["DISKOS_BLUEALSA_CLI_FAKE_CALLER"] = "mq_player"
+        r_player = subprocess.run([str(cli_wrapper), "info", "/org/bluealsa/pcm"], env=env, capture_output=True, text=True)
+        self.assertEqual(r_player.returncode, 0, r_player.stderr)
+        self.assertIn("Selected codec: LDAC", r_player.stdout)
+        self.assertNotIn("Selected codec: LHDC-V5", r_player.stdout)
 
 
 class TestBtCodecLogic(unittest.TestCase):

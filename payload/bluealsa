@@ -19,6 +19,15 @@
 
 set -e
 
+# Prefer standalone libfreeaptx-backed libaptx.so / libaptxHD.so over stock FFmpeg wrappers
+# (stock libavcodec.so.58 is compiled without aptx/aptx_hd decoders).
+for _ld in /usr/data/lib /opt/diskos/lib /tmp/diskos-app/lib; do
+    if [ -d "$_ld" ]; then
+        LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$_ld"
+    fi
+done
+[ -n "${LD_LIBRARY_PATH:-}" ] && export LD_LIBRARY_PATH
+
 if [ -z "${DISKOS_BLUEALSA_NO_KILL:-}" ]; then
     killall -9 bluealsa-custom 2>/dev/null || true
     for _p in /proc/[0-9]*; do
@@ -153,38 +162,45 @@ fi
 
 if [ "$LL_ENABLED" -eq 1 ] && [ "$IS_TX" -eq 0 ]; then
     # LOW LATENCY MODE (BT Receiving only):
-    # Disable high-latency / buffered codecs (AAC, aptX, aptX-HD, LDAC) so Android/iOS/PC
+    # Disable high-latency / buffered codecs (AAC, aptX, aptX-HD, LDAC, LHDC-V5) so Android/iOS/PC
     # negotiates SBC only, keeping audio latency low (~80-120ms).
-    exec "$EXEC_BIN" "$@" --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac
+    exec "$EXEC_BIN" "$@" --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac --codec=-LHDC-V5
 elif [ "$IS_TX" -eq 0 ] && [ -n "$RX_CODEC" ] && [ "$RX_CODEC" != "AUTO" ] && [ "$RX_CODEC" != "Auto" ]; then
     # PREFERRED RECEIVER CODEC MODE (sink-only invocation):
     case "$RX_CODEC" in
         SBC|sbc)
-            exec "$EXEC_BIN" "$@" --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac
+            exec "$EXEC_BIN" "$@" --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac --codec=-LHDC-V5
             ;;
         AAC|aac)
-            exec "$EXEC_BIN" "$@" --codec=aac --codec=sbc --codec=-aptX --codec=-aptX-HD --codec=-ldac
+            exec "$EXEC_BIN" "$@" --codec=aac --codec=sbc --codec=-aptX --codec=-aptX-HD --codec=-ldac --codec=-LHDC-V5
             ;;
         LDAC|ldac)
-            exec "$EXEC_BIN" "$@" --codec=ldac --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD
+            exec "$EXEC_BIN" "$@" --codec=ldac --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-LHDC-V5
             ;;
         aptX|aptx)
             if [ "$IS_CUSTOM" -eq 1 ]; then
-                exec "$EXEC_BIN" "$@" --codec=aptX --codec=sbc --codec=-aac --codec=-aptX-HD --codec=-ldac
+                exec "$EXEC_BIN" "$@" --codec=aptX --codec=sbc --codec=-aac --codec=-aptX-HD --codec=-ldac --codec=-LHDC-V5
             else
                 exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
             fi
             ;;
         aptX-HD|aptx-hd|aptXHD)
             if [ "$IS_CUSTOM" -eq 1 ]; then
-                exec "$EXEC_BIN" "$@" --codec=aptX-HD --codec=sbc --codec=-aac --codec=-aptX --codec=-ldac
+                exec "$EXEC_BIN" "$@" --codec=aptX-HD --codec=sbc --codec=-aac --codec=-aptX --codec=-ldac --codec=-LHDC-V5
+            else
+                exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
+            fi
+            ;;
+        LHDC-V5|lhdc-v5|LHDCV5|lhdcv5|LHDC|lhdc)
+            if [ "$IS_CUSTOM" -eq 1 ]; then
+                exec "$EXEC_BIN" "$@" --codec=LHDC-V5 --codec=sbc --codec=-aac --codec=-aptX --codec=-aptX-HD --codec=-ldac
             else
                 exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
             fi
             ;;
         *)
             if [ "$IS_CUSTOM" -eq 1 ]; then
-                exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=aptX --codec=aptX-HD --codec=ldac
+                exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=aptX --codec=aptX-HD --codec=ldac --codec=LHDC-V5
             else
                 exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
             fi
@@ -193,7 +209,7 @@ elif [ "$IS_TX" -eq 0 ] && [ -n "$RX_CODEC" ] && [ "$RX_CODEC" != "AUTO" ] && [ 
 else
     # STANDARD MODE: enable all supported codecs
     if [ "$IS_CUSTOM" -eq 1 ]; then
-        exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=aptX --codec=aptX-HD --codec=ldac
+        exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=aptX --codec=aptX-HD --codec=ldac --codec=LHDC-V5
     else
         exec "$EXEC_BIN" "$@" --codec=sbc --codec=aac --codec=ldac
     fi
