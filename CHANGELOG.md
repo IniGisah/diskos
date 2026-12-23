@@ -4,6 +4,24 @@ All notable changes to diskOS are documented here.
 
 Entries follow the Keep a Changelog format, with Added, Changed, and Fixed categories where applicable.
 
+## [1.9.2] - 2026-12-23
+
+Patch release adding **1% RX/TX Bluetooth battery reporting** (`HFP 1.7` HF Indicators with `+IPHONEACCEV` fallback) and fixing the **first-connect TX `LHDC-V5` race condition** against `mq_player`'s async `SelectCodec`.
+
+### Added
+
+- **RX Battery Reporting (Disc → Phone, 1% precision)** (`payload/bluealsa-custom`, `payload/bluealsa`): Added `sysfs_battery_poll()` (reads `/sys/class/power_supply/cw221X-bat/capacity` with fallback every 15s) and HFP 1.7 `AT+BIND` / `AT+BIEV=2,<0-100>` support (keeping clamped `+IPHONEACCEV` 10% steps as fallback). Rewrites `-p hfp-ag` / `--profile=hfp-ag` to `--profile=hfp-hf` in RX mode.
+- **TX Battery Reporting (TWS/Headphones → Disc)** (`payload/bluealsa`, `ui/bt_tx_logic.h`, `ui/bt.c`): Injects `--profile=hfp-ag` in TX mode when unset, added AG-side `+BIND` / `+BIEV` handlers in `bluealsa-custom`, added `bt_tx_parse_dbus_battery()` (`org.bluealsa.RFCOMM1` `Battery` with `org.bluez.Battery1` `Percentage` fallback), enlarged `g_inf.cmd` to 1024 bytes, and displayed battery % in `SCR_BT_INFO` and device list subtitles.
+- **Unit Tests** (`ui/tests/bt_test.c`, `tests/test_bt_codec.py`): Added `test_tx_dbus_battery_parse()`, `test_bp_prepare_lhdc_skips_06b3()`, `test_bp_prepare_lhdc_initial_route_applies_after_06b3()`, and updated wrapper TX/RX HFP profile isolation assertions.
+
+### Fixed
+
+- **TX First-Connect Custom Codec Race (`LHDC-V5` / `aptX` / `aptX-HD`)** (`ui/bt_prepare.c`, `ui/bt.c`): Sends `06b3=0` first on initial connect so `mq_player` leaves the wired DAC, waits up to 1200 ms in `BP_VERIFY` to catch `mq_player`'s late `SelectCodec`, and re-applies the selected custom codec via `bluealsa-cli` (up to 2 retries) without sending a second `06b3`. Live reconfig skips `06b3` for codecs `> 4`.
+
+### Changed
+
+- **Version Bump to 1.9.2** (`ui/version.h`, `diskos_installer/__init__.py`, `README.md`, `docs/`): Bumped version to `1.9.2` and rebuilt `payload/mq_ui`, `payload/mq_ui.manifest`, and `build/dist/diskos-v273-app.zip`.
+
 ## [1.9.1] - 2026-12-23
 
 Patch release adding full-duplex **LHDC-V5** Bluetooth audio (`a2dp-source` TX + `a2dp-sink` RX, up to **192 kHz / 24-bit**) along with the `bluealsa-cli` compatibility shim and updated UI, installer, and App Edition packaging.

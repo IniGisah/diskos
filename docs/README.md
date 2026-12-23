@@ -15,7 +15,7 @@
 
 ---
 
-Welcome to the diskOS documentation directory for **v1.9.1** (maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized selectively with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.0). This index categorizes the guides, technical architecture documents, reverse-engineering catalogues, and reference manuals across the project.
+Welcome to the diskOS documentation directory for **v1.9.2** (maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized selectively with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.0). This index categorizes the guides, technical architecture documents, reverse-engineering catalogues, and reference manuals across the project.
 
 ## Document Directory
 
