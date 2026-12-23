@@ -61,7 +61,7 @@ extern int ui_screen_backlight_on(void);
 
 static lv_obj_t *g_sw, *g_list, *g_info_list;
 static lv_obj_t *g_rescan_icon, *g_bt_note;
-static lv_obj_t *g_row_obj, *g_row_val, *g_inf_name, *g_inf_conn, *g_inf_paired, *g_inf_type, *g_inf_codec, *g_inf_audio;
+static lv_obj_t *g_row_obj, *g_row_val, *g_inf_name, *g_inf_conn, *g_inf_paired, *g_inf_type, *g_inf_codec, *g_inf_batt, *g_inf_audio;
 static int g_rescan_spinning;
 static int g_scan_n;
 static lv_timer_t *g_scan_timer;
@@ -1524,7 +1524,7 @@ static int bt_info_prop(const char *buf, const char *key, char *out, int cap){
 enum { AT_IDLE, AT_PAIR, AT_TRUST, AT_CONNECT, AT_ROUTE };   /* AT_ROUTE: error naming only */
 static struct { unsigned h; int stage; char mac[20]; uint32_t begin; int tried_pair; } g_at;   /* the one current attempt */
 static struct { unsigned h; int kind; char mac[20]; } g_jobs[PROC_SLOTS];                    /* each holds a facility slot */
-static struct { unsigned h; int on; char cmd[512]; uint32_t begin; } g_inf;    /* the details query */
+static struct { unsigned h; int on; char cmd[1024]; uint32_t begin; } g_inf;    /* the details query */
 static void info_row(const char *key, const char *val);   /* fwd */
 static lv_timer_t *g_ops_timer;
 static void bt_ops_ensure(void);
@@ -1599,7 +1599,7 @@ static void bt_codec_sync_done_async(void *ptr){
         ui_toast(msg);
     }
     if(bt_fw_supports_06b3() && bt_mac_valid(res->mac) &&
-       !strcasecmp(ui_route_mac(), res->mac) && res->selected >= 0){
+       !strcasecmp(ui_route_mac(), res->mac) && res->selected >= 0 && res->selected <= 4){
         char frame[48];
         if(bt_codec_frame_value(res->mac, res->selected, frame, sizeof frame) == 0){
             ipc_send_cmd(frame);
@@ -1875,16 +1875,30 @@ static int g_info_connected;
 static char g_info_name[249];
 static void bt_info_apply(const char *raw_buf){
     const char *sep = raw_buf ? strstr(raw_buf, "\n===DISKOS_BA_INFO===\n") : NULL;
+    const char *batt_sep = raw_buf ? strstr(raw_buf, "\n===DISKOS_BA_BATT===\n") : NULL;
     char bt_buf[2048];
+    char ba_local[1024];
     const char *ba_buf = NULL;
+    int batt = -1;
+    if(batt_sep){
+        batt = bt_tx_parse_dbus_battery(batt_sep + strlen("\n===DISKOS_BA_BATT===\n"));
+    }
     if(sep){
         size_t blen = (size_t)(sep - raw_buf);
         if(blen >= sizeof bt_buf) blen = sizeof bt_buf - 1;
         memcpy(bt_buf, raw_buf, blen);
         bt_buf[blen] = '\0';
-        ba_buf = sep + strlen("\n===DISKOS_BA_INFO===\n");
+        const char *ba_start = sep + strlen("\n===DISKOS_BA_INFO===\n");
+        size_t balen = (batt_sep && batt_sep > ba_start) ? (size_t)(batt_sep - ba_start) : strlen(ba_start);
+        if(balen >= sizeof ba_local) balen = sizeof ba_local - 1;
+        memcpy(ba_local, ba_start, balen);
+        ba_local[balen] = '\0';
+        ba_buf = ba_local;
     } else {
-        snprintf(bt_buf, sizeof bt_buf, "%s", raw_buf ? raw_buf : "");
+        size_t blen = batt_sep ? (size_t)(batt_sep - raw_buf) : (raw_buf ? strlen(raw_buf) : 0);
+        if(blen >= sizeof bt_buf) blen = sizeof bt_buf - 1;
+        if(raw_buf && blen > 0) memcpy(bt_buf, raw_buf, blen);
+        bt_buf[blen] = '\0';
     }
     const char *buf = bt_buf;
     char v[249];
@@ -1964,6 +1978,15 @@ static void bt_info_apply(const char *raw_buf){
         }
     }
     if(g_inf_codec) lv_label_set_text(g_inf_codec, codec_val);
+    if(g_inf_batt){
+        if((g_info_connected || is_routed) && batt >= 0){
+            char btxt[16];
+            snprintf(btxt, sizeof btxt, "%d%%", batt);
+            lv_label_set_text(g_inf_batt, btxt);
+        } else {
+            lv_label_set_text(g_inf_batt, "-");
+        }
+    }
 }
 static void bt_info_cancel(void){
     if(g_info_live_timer){ lv_timer_del(g_info_live_timer); g_info_live_timer = NULL; }
@@ -1979,7 +2002,13 @@ static void bt_info_begin(const char *mac){
     snprintf(g_inf.cmd, sizeof g_inf.cmd,
         "bluetoothctl info %s 2>/dev/null; printf '\\n===DISKOS_BA_INFO===\\n'; "
         "p=$(bluealsa-cli list-pcms 2>/dev/null | grep -iE 'dev_%s/(a2dpsrc|a2dp-source)' | head -n 1); "
-        "[ -n \"$p\" ] && bluealsa-cli info \"$p\" 2>/dev/null", mac, d);
+        "[ -n \"$p\" ] && bluealsa-cli info \"$p\" 2>/dev/null; "
+        "printf '\\n===DISKOS_BA_BATT===\\n'; "
+        "dbus-send --system --print-reply --dest=org.bluealsa /org/bluealsa/hci0/dev_%s/rfcomm "
+        "org.freedesktop.DBus.Properties.Get string:org.bluealsa.RFCOMM1 string:Battery 2>/dev/null || "
+        "dbus-send --system --print-reply --dest=org.bluez /org/bluez/hci0/dev_%s "
+        "org.freedesktop.DBus.Properties.Get string:org.bluez.Battery1 string:Percentage 2>/dev/null",
+        mac, d, d, d);
     g_inf.on = 1; g_inf.begin = lv_tick_get();
     g_inf.h = proc_start(g_inf.cmd, BT_INFO_MS, 4096);
     bt_ops_ensure();
@@ -2237,7 +2266,7 @@ static void bt_info_build(void){
     bt_info_cancel();
     touch_scroll_model_reset(g_info_list);
     lv_obj_clean(g_info_list);
-    g_inf_name = g_inf_conn = g_inf_paired = g_inf_type = g_inf_codec = g_inf_audio = NULL;
+    g_inf_name = g_inf_conn = g_inf_paired = g_inf_type = g_inf_codec = g_inf_batt = g_inf_audio = NULL;
     g_audio = g_audio_lbl = NULL;
     g_info_name[0]=0;
     if(g_info_button) lv_obj_add_state(g_info_button,LV_STATE_DISABLED);
@@ -2252,6 +2281,7 @@ static void bt_info_build(void){
     info_row("Paired", wait);    g_inf_paired = g_row_val;
     info_row("Type", "-");       g_inf_type = g_row_val;
     info_row("Codec", "-");      g_inf_codec = g_row_val;
+    info_row("Battery", "-");    g_inf_batt = g_row_val;
     info_row("Audio", "-");      g_inf_audio = g_row_val;
     info_action_row(tr("Use for audio"), info_audio_cb);
     g_audio = g_row_obj; g_audio_lbl = g_row_val;
@@ -2318,7 +2348,7 @@ static void dev_cb(lv_event_t *e){
     }
 }
 
-static void add_dev_row(const char *mac, const char *name, int connected){
+static void add_dev_row(const char *mac, const char *name, int connected, int batt){
     int rstate = bt_tx_classify_row(mac, connected, g_at.mac, g_at.stage != AT_IDLE, ui_route_mac());
     int two_line = (rstate != BT_ROW_AVAIL);
     int h = (rstate >= BT_ROW_CONNECTING) ? 54 : (rstate == BT_ROW_PAIRED ? 52 : 46);
@@ -2368,10 +2398,16 @@ static void add_dev_row(const char *mac, const char *name, int connected){
         lv_color_t sub_clr = TC(TEXT_MUTED);
         if(rstate == BT_ROW_ROUTED){
             int c = bt_display_codec_choice(ui_route_mac());
-            snprintf(sub, sizeof sub, "%s - %s", tr("Audio active"), bt_tx_codec_short_name(c));
+            if(batt >= 0)
+                snprintf(sub, sizeof sub, "%s - %s - %d%%", tr("Audio active"), bt_tx_codec_short_name(c), batt);
+            else
+                snprintf(sub, sizeof sub, "%s - %s", tr("Audio active"), bt_tx_codec_short_name(c));
             sub_clr = TC(STATUS_SUCCESS);
         } else if(rstate == BT_ROW_CONNECTED){
-            snprintf(sub, sizeof sub, "%s", tr("Connected - Tap to use for audio"));
+            if(batt >= 0)
+                snprintf(sub, sizeof sub, "%s - %d%%", tr("Connected"), batt);
+            else
+                snprintf(sub, sizeof sub, "%s", tr("Connected - Tap to use for audio"));
             sub_clr = TC(STATUS_INFO);
         } else if(rstate == BT_ROW_CONNECTING){
             snprintf(sub, sizeof sub, "%s", bt_stage_pending_text(g_at.stage));
@@ -2490,6 +2526,7 @@ static void scan_append_from_list(const char *list_buf, bt_scan_dev_t *res, int 
                                 snprintf(res[*n].name, sizeof res[*n].name, "%s", display);
                                 res[*n].connected = (bt_info_prop(info, "Connected:", cv, sizeof cv) && !strcmp(cv, "yes"));
                                 if(bt_info_prop(info, "Paired:", cv, sizeof cv) && !strcmp(cv, "yes")) res[*n].connected |= 2;
+                                res[*n].battery = -1;
                                 (*n)++;
                             }
                         }
@@ -2527,6 +2564,23 @@ static void *scan_worker(void *arg){
         if(n < 40 && bt_probe_now() < deadline &&
            bt_probe_run("bluetoothctl devices 2>/dev/null", dev_buf, sizeof dev_buf, 1000) > 0){
             scan_append_from_list(dev_buf, res, &n, deadline);
+        }
+    }
+
+    for(int i = 0; i < n; i++){
+        if(!(res[i].connected & 1) || !bt_mac_valid(res[i].mac)) continue;
+        char d[24]; int k = 0;
+        for(int j = 0; j < 17; j++) d[k++] = res[i].mac[j] == ':' ? '_' : res[i].mac[j];
+        d[k] = '\0';
+        char bcmd[512], bout[512];
+        snprintf(bcmd, sizeof bcmd,
+            "dbus-send --system --print-reply --dest=org.bluealsa /org/bluealsa/hci0/dev_%s/rfcomm "
+            "org.freedesktop.DBus.Properties.Get string:org.bluealsa.RFCOMM1 string:Battery 2>/dev/null || "
+            "dbus-send --system --print-reply --dest=org.bluez /org/bluez/hci0/dev_%s "
+            "org.freedesktop.DBus.Properties.Get string:org.bluez.Battery1 string:Percentage 2>/dev/null",
+            d, d);
+        if(bt_probe_run(bcmd, bout, sizeof bout, 400) > 0){
+            res[i].battery = bt_tx_parse_dbus_battery(bout);
         }
     }
 
@@ -2601,7 +2655,7 @@ static void scan_render(void){
         for(int i = 0; i < n; i++){
             int cls = bt_tx_classify_row(local[i].mac, local[i].connected,
                                          g_at.mac, g_at.stage != AT_IDLE, routed);
-            if(cls == order[o]) add_dev_row(local[i].mac, local[i].name, local[i].connected);
+            if(cls == order[o]) add_dev_row(local[i].mac, local[i].name, local[i].connected, local[i].battery);
             if(routed && routed[0] && !strcasecmp(local[i].mac, routed) && !(local[i].connected & 1))
                 wake_autoroute = 1;
             else if((!routed || !routed[0]) && (local[i].connected & 1) && bt_route_allowed(local[i].mac))

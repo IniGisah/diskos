@@ -23,7 +23,20 @@ typedef struct {
     char mac[20];
     char name[249];
     int connected;
+    int battery;
 } bt_tx_scan_dev_t;
+
+static inline int bt_tx_parse_dbus_battery(const char *s) {
+    if (!s || !s[0]) return -1;
+    const char *p = strstr(s, "byte ");
+    if (!p) return -1;
+    p += 5;
+    while (*p == ' ' || *p == '\t') p++;
+    char *end = NULL;
+    long v = strtol(p, &end, 10);
+    if (end == p || v < 0 || v > 100) return -1;
+    return (int)v;
+}
 
 static inline int bt_tx_mac_valid(const char *mac) {
     if (!mac || strlen(mac) != 17) return 0;
@@ -380,6 +393,7 @@ static inline int bt_tx_parse_managed_objects(const char *buf, bt_tx_scan_dev_t 
                 const char *disp = alias[0] ? alias : (name[0] ? name : mac);
                 snprintf(res[count].name, sizeof(res[count].name), "%s", disp);
                 res[count].connected = (conn ? 1 : 0) | (paired ? 2 : 0);
+                res[count].battery = -1;
                 count++;
             }
         }

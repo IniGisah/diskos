@@ -903,8 +903,132 @@ static void test_bp_verify_quiet_when_was_playing(void) {
     assert(p.phase == BP_VOLUME);
 }
 
+static void test_tx_dbus_battery_parse(void) {
+    assert(bt_tx_parse_dbus_battery("method return\n   variant       byte 100\n") == 100);
+    assert(bt_tx_parse_dbus_battery("   variant       byte 78\n") == 78);
+    assert(bt_tx_parse_dbus_battery("   variant       byte 0\n") == 0);
+    assert(bt_tx_parse_dbus_battery("   variant       byte 255\n") == -1);
+    assert(bt_tx_parse_dbus_battery("   variant       byte -1\n") == -1);
+    assert(bt_tx_parse_dbus_battery("no battery here") == -1);
+    assert(bt_tx_parse_dbus_battery("") == -1);
+    assert(bt_tx_parse_dbus_battery(NULL) == -1);
+}
+
+static void test_bp_prepare_lhdc_skips_06b3(void) {
+    /* Request LHDC-V5 (7) when headset supports it: applies LHDC-V5 via codec_start,
+     * and MUST NOT send a stock 06b3 frame (which only supports 0..4 and would clobber back to SBC). */
+    bp_prepare p = {0};
+    bp_input in;
+    make_ready_input(&in);
+    sim_sink_t sim = {0};
+    bp_sink k = make_sink(&sim);
+
+    assert(bp_begin_ex(&p, 100, "AA:BB:CC:11:22:33", 7, 0, 1, &in) == 0);
+    bp_tick(&p, 100, &in, &k); /* BP_PAUSE -> BP_POSITION */
+    assert(p.phase == BP_POSITION);
+    in.current.pos_seq = 6;
+    in.report = in.current;
+    bp_tick(&p, 110, &in, &k); /* BP_POSITION -> BP_CAPS (reconfig_only) */
+    assert(p.phase == BP_CAPS);
+
+    bp_tick(&p, 120, &in, &k);
+    sim.probe_state = 1;
+    sim.known = 1;
+    sim.avail = BTC_AAC | BTC_LHDC_V5;
+    snprintf(sim.snap.pcm, sizeof(sim.snap.pcm),
+             "/org/bluealsa/hci0/dev_AA_BB_CC_11_22_33/a2dpsrc/sink");
+    snprintf(sim.snap.mac, sizeof(sim.snap.mac), "AA:BB:CC:11:22:33");
+    sim.snap.codec = BC_CODEC_SBC;
+    sim.snap.sequence = 1;
+    bp_tick(&p, 125, &in, &k);
+    assert(p.selected == 7);
+    assert(p.phase == BP_APPLY_CODEC);
+
+    bp_tick(&p, 130, &in, &k);
+    assert(sim.codec_apply_calls == 1);
+    assert(strcmp(sim.applied_codec, "LHDC-V5") == 0);
+    sim.codec_apply_result = 1;
+    int ncmds_before = sim.ncmds;
+    bp_tick(&p, 140, &in, &k);
+    assert(p.phase == BP_VERIFY);
+    assert(sim.ncmds == ncmds_before);
+}
+
+static void test_bp_prepare_lhdc_initial_route_applies_after_06b3(void) {
+    /* Initial route (reconfig_only=0) for LHDC-V5 (7): sends 06b3=0 FIRST so mq_player
+     * leaves wired DAC, waits >= 400ms in BP_VERIFY for mq_player's SelectCodec("SBC"),
+     * then switches BlueALSA to LHDC-V5 via codec_start WITHOUT sending a second 06b3. */
+    bp_prepare p = {0};
+    bp_input in;
+    make_ready_input(&in);
+    sim_sink_t sim = {0};
+    bp_sink k = make_sink(&sim);
+
+    assert(bp_begin_ex(&p, 100, "AA:BB:CC:11:22:33", 7, 0, 0, &in) == 0);
+    bp_tick(&p, 100, &in, &k); /* BP_PAUSE -> BP_POSITION */
+    in.current.pos_seq = 6;
+    in.report = in.current;
+    bp_tick(&p, 110, &in, &k); /* BP_POSITION -> BP_ROUTE */
+    for (int step = 0; step < 6; step++) bp_tick(&p, 120 + (uint32_t)step, &in, &k);
+    assert(p.phase == BP_CAPS);
+
+    bp_tick(&p, 200, &in, &k);
+    sim.probe_state = 1;
+    sim.known = 1;
+    sim.avail = BTC_AAC | BTC_LHDC_V5;
+    snprintf(sim.snap.pcm, sizeof(sim.snap.pcm),
+             "/org/bluealsa/hci0/dev_AA_BB_CC_11_22_33/a2dpsrc/sink");
+    snprintf(sim.snap.mac, sizeof(sim.snap.mac), "AA:BB:CC:11:22:33");
+    sim.snap.codec = BC_CODEC_SBC;
+    sim.snap.sequence = 1;
+    bp_tick(&p, 205, &in, &k);
+    assert(p.selected == 7);
+    assert(p.phase == BP_CODEC); /* routes via 06b3 FIRST */
+    assert(sim.codec_apply_calls == 0);
+
+    bp_tick(&p, 210, &in, &k);
+    assert(p.phase == BP_VERIFY);
+    assert(strcmp(sim.cmds[sim.ncmds - 1], "06b3001D0000AA:BB:CC:11:22:33") == 0);
+    int ncmds_after_06b3 = sim.ncmds;
+
+    /* Simulate the real race: at t=500ms BlueZ is still on initial LHDC-V5;
+     * must STAY in BP_VERIFY (< 1200ms) instead of exiting early! */
+    in.report_serial = 3;
+    sim.snap.codec = BC_CODEC_LHDC_V5;
+    bp_tick(&p, 500, &in, &k);
+    bp_tick(&p, 505, &in, &k);
+    assert(p.phase == BP_VERIFY);
+    assert(sim.codec_apply_calls == 0);
+
+    /* At t=620ms, mq_player's late SelectCodec("AAC") flips BlueZ to AAC;
+     * BP_VERIFY must catch it and trigger BP_APPLY_CODEC for LHDC-V5. */
+    sim.snap.codec = BC_CODEC_AAC;
+    bp_tick(&p, 620, &in, &k);
+    if (p.phase == BP_VERIFY) bp_tick(&p, 622, &in, &k);
+    assert(p.phase == BP_APPLY_CODEC);
+    bp_tick(&p, 625, &in, &k);
+    assert(sim.codec_apply_calls == 1);
+    assert(strcmp(sim.applied_codec, "LHDC-V5") == 0);
+    sim.codec_apply_result = 1;
+    bp_tick(&p, 635, &in, &k);
+    assert(p.phase == BP_VERIFY);
+
+    /* Confirm no extra 06b3 was sent and LHDC-V5 verify finishes -> BP_VOLUME */
+    for (int i = ncmds_after_06b3; i < sim.ncmds; i++) {
+        assert(strncmp(sim.cmds[i], "06b3", 4) != 0);
+    }
+    in.report_serial = 4;
+    sim.snap.codec = BC_CODEC_LHDC_V5;
+    bp_tick(&p, 650, &in, &k);
+    if (p.phase == BP_VERIFY) bp_tick(&p, 660, &in, &k);
+    assert(p.phase == BP_VOLUME);
+}
+
 int main(void) {
     test_tx_mac_and_info_prop();
+    test_tx_dbus_battery_parse();
+    test_bp_prepare_lhdc_skips_06b3();
+    test_bp_prepare_lhdc_initial_route_applies_after_06b3();
     test_tx_codec_frame_and_pick();
     test_tx_source_pcms_and_link_check();
     test_tx_managed_objects();

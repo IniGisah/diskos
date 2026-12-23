@@ -208,10 +208,16 @@ void bp_tick(bp_prepare *p, uint32_t now, const bp_input *i, const bp_sink *k) {
                 k->toast_fallback(k->ctx, p->choice, p->selected);
             }
             unsigned target_family = codec_family_for_choice(p->selected);
-            if (s.codec != target_family && k->codec_start && k->codec_read && p->pcm[0]) {
+            if (p->selected > 4 && !p->reconfig_only) {
+                /* Initial route for custom codecs (aptX/aptX-HD/LHDC-V5): send 06b3=0
+                 * first so mq_player switches off the wired DAC to BT, then apply the
+                 * custom codec via bluealsa-cli AFTER mq_player's async SelectCodec("SBC"). */
+                p->apply_done = 0;
+                p->phase = BP_CODEC;
+            } else if (s.codec != target_family && k->codec_start && k->codec_read && p->pcm[0]) {
                 p->phase = BP_APPLY_CODEC;
                 p->apply_started = 0;
-                p->apply_done = 0;
+                p->apply_done = (p->selected > 4 && p->reconfig_only) ? 1 : 0;
             } else {
                 p->phase = BP_CODEC;
             }
@@ -228,7 +234,15 @@ void bp_tick(bp_prepare *p, uint32_t now, const bp_input *i, const bp_sink *k) {
             } else if (rc < 0) {
                 /* Couldn't start CLI switch; fall back to observed codec and continue */
                 p->selected = choice_for_codec_family(p->observed_codec, p->selected);
-                p->phase = BP_CODEC;
+                if (p->apply_done) {
+                    p->phase = BP_VERIFY;
+                    p->report = i->report_serial;
+                    p->queried = 0;
+                    p->query_at = now;
+                    p->verify_at = now;
+                } else {
+                    p->phase = BP_CODEC;
+                }
             }
             break;
         }
@@ -240,11 +254,29 @@ void bp_tick(bp_prepare *p, uint32_t now, const bp_input *i, const bp_sink *k) {
             /* SEP switch rejected; fall back to observed codec so audio still plays */
             p->selected = choice_for_codec_family(p->observed_codec, p->selected);
         }
-        p->phase = BP_CODEC;
+        if (p->apply_done) {
+            p->phase = BP_VERIFY;
+            p->report = i->report_serial;
+            p->queried = 0;
+            p->query_at = now;
+            p->verify_at = now;
+        } else {
+            p->phase = BP_CODEC;
+        }
         break;
     }
 
     case BP_CODEC: {
+        if (p->selected > 4 && p->reconfig_only) {
+            /* Already routed to BT: skip stock 06b3 (which only understands 0..4)
+             * so mq_player doesn't clobber aptX/aptX-HD/LHDC-V5 back to SBC. */
+            p->phase = BP_VERIFY;
+            p->report = i->report_serial;
+            p->queried = 0;
+            p->query_at = now;
+            p->verify_at = now;
+            break;
+        }
         char f[48];
         if (bt_prepare_codec_frame(p->mac, p->selected, f, sizeof f) != 0) {
             finish(p, k, BP_FAILED);
@@ -270,6 +302,19 @@ void bp_tick(bp_prepare *p, uint32_t now, const bp_input *i, const bp_sink *k) {
         unsigned family = codec_family_for_choice(p->selected);
         if (rc > 0 && s.adapter == 0 && !strcmp(s.mac, p->mac)) {
             p->observed_codec = s.codec;
+            if (p->selected > 4 && !p->reconfig_only) {
+                if (s.codec != family && p->apply_done < 2 &&
+                    k->codec_start && k->codec_read && (s.pcm[0] || p->pcm[0])) {
+                    if (s.pcm[0]) snprintf(p->pcm, sizeof p->pcm, "%s", s.pcm);
+                    p->apply_done++;
+                    p->apply_started = 0;
+                    p->phase = BP_APPLY_CODEC;
+                    break;
+                }
+                if (p->apply_done == 0 && (int32_t)(now - p->verify_at) < 1200) {
+                    break;
+                }
+            }
             int fresh_report = i->report_serial != p->report;
             /* mq_player is paused/stopped across BP_ROUTE+BP_CODEC and may stop answering
              * 02020008 even when was_playing was 1; settle once verify_at + 1500ms passes. */
