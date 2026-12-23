@@ -1,6 +1,6 @@
 artifact: mq_ui
-md5: 0e884c00808433bde7dde92de726c091
+md5: d9327aad59bf64b441afdba8bafba743
 size: 8497472
-built: 2026-12-22T01:55:43Z
+built: 2026-12-23T03:35:46Z
 cc: mipsel-linux-musl-gcc (GCC) 11.2.1 20211120
-src_md5: 6d70556fd79a067c9aaabae1b840cbf9
+src_md5: 5a14ce132bb63765d47f8b5c5bf2e9a7
