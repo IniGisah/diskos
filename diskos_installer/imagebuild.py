@@ -440,11 +440,17 @@ _BOOTPROBE = "/opt/diskos/bin/diskos-bootprobe"
 _ARTDEC = "/opt/diskos/bin/diskos-artdec"
 _BLUEALSA = "/opt/diskos/bin/bluealsa"
 _BLUEALSA_CUSTOM = "/opt/diskos/bin/bluealsa-custom"
+_BLUEALSA_CLI = "/opt/diskos/bin/bluealsa-cli"
+_LIBAPTX = "/opt/diskos/lib/libaptx.so"
+_LIBAPTX_HD = "/opt/diskos/lib/libaptxHD.so"
 _AVRCPD = "/opt/diskos/bin/diskos-avrcpd"
 _SUPPORT_FILES = (
     (_ARTDEC.lstrip("/"), "diskos-artdec"),
     (_BLUEALSA.lstrip("/"), "bluealsa"),
     (_BLUEALSA_CUSTOM.lstrip("/"), "bluealsa-custom"),
+    (_BLUEALSA_CLI.lstrip("/"), "bluealsa-cli"),
+    (_LIBAPTX.lstrip("/"), "libaptx.so"),
+    (_LIBAPTX_HD.lstrip("/"), "libaptxHD.so"),
     (_AVRCPD.lstrip("/"), "diskos-avrcpd"),
 )
 _SELECT_LINE = _SELECTED_HELPER

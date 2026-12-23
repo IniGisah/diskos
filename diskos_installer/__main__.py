@@ -189,7 +189,8 @@ def cmd_doctor(args):
                  "diskos-debug.sh", "dropbearmulti", "diskos-rmguard", "diskos-selected",
                  "diskos-bootprobe", "diskos-artdec", "diskos-launch", "diskos-flashstate",
                  "diskos-verify.sh", "S97diskos_names", "diskos-names", "diskos-udhcpc",
-                 "diskos-network-names-v1", "bluealsa", "bluealsa-custom", "diskos-avrcpd",
+                 "diskos-network-names-v1", "bluealsa", "bluealsa-custom", "bluealsa-cli",
+                 "libaptx.so", "libaptxHD.so", "diskos-avrcpd",
                  "diskos-webd", "diskos-web.sh", "diskos-web-assets.tar.gz"):
         p = bundle.data(name, required=False)
         (ui.ok if p else ui.err)(f"  {name}: {p or 'MISSING'}")

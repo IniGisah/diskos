@@ -654,6 +654,8 @@ if [ "$copied" = 1 ]; then
             mkdir -p /usr/data/web 2>/dev/null
             gunzip -c /opt/diskos/web.tar.gz | tar -x -C /usr/data/web/ 2>/dev/null
         fi
+        # Clear stale dev-deploy BlueALSA overrides so a fresh flash uses /opt/diskos/bin/bluealsa*
+        rm -f /usr/data/bluealsa /usr/data/bluealsa-custom /usr/data/bin/bluealsa-custom /usr/data/bin/bluealsa-custom.bak 2>/dev/null
         rm -f /usr/data/mq_ui.rejected 2>/dev/null   # the quarantine copy: the live binary is verified, space is tight
         if [ "$RESET_PENDING" != 1 ]; then
             TO sync 2>/dev/null || log "post-install sync slow/timed-out (ubifs is sync-mounted; already durable)"

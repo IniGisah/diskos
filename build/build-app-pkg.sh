@@ -11,7 +11,7 @@ ZIP="$OUT_DIR/diskos-v273-app.zip"
 
 mkdir -p "$OUT_DIR"
 rm -rf "$STAGE" "$ZIP"
-mkdir -p "$STAGE/diskOS/bin"
+mkdir -p "$STAGE/diskOS/bin" "$STAGE/diskOS/lib"
 
 cp -f "$ROOT/app_pkg/app.json" "$STAGE/diskOS/app.json"
 cp -f "$ROOT/app_pkg/diskos-app-run" "$STAGE/diskOS/diskos-app-run"
@@ -21,10 +21,17 @@ if [ -f "$ROOT/app_pkg/icon.png" ]; then
     chmod 0644 "$STAGE/diskOS/icon.png"
 fi
 
-for f in mq_ui diskos-rmguard diskos-artdec bluealsa bluealsa-custom diskos-avrcpd diskos-webd; do
+for f in mq_ui diskos-rmguard diskos-artdec bluealsa bluealsa-custom bluealsa-cli diskos-avrcpd diskos-webd; do
     if [ -f "$ROOT/payload/$f" ]; then
         cp -f "$ROOT/payload/$f" "$STAGE/diskOS/bin/$f"
         chmod 0755 "$STAGE/diskOS/bin/$f"
+    fi
+done
+
+for f in libaptx.so libaptxHD.so; do
+    if [ -f "$ROOT/payload/$f" ]; then
+        cp -f "$ROOT/payload/$f" "$STAGE/diskOS/lib/$f"
+        chmod 0755 "$STAGE/diskOS/lib/$f"
     fi
 done
 
