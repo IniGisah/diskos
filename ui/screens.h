@@ -216,7 +216,7 @@ void bt_info_create(lv_obj_t *root);
 void bt_info_open(void);
 void bt_info_close(void);
 void bt_info_refresh(void);
-#define BT_CODEC_N 7                   /* A2DP codec choices (bt.c): SBC, AAC, LDAC (3), aptX, aptX-HD */
+#define BT_CODEC_N 8                   /* A2DP codec choices (bt.c): SBC, AAC, LDAC (3), aptX, aptX-HD, LHDC-V5 */
 extern const char *const BT_CODEC_LABEL[BT_CODEC_N];
 int ui_bt_codec_frame(const char *mac, char *out, int cap); /* legacy route frame */
 int ui_bt_codec_set(int value);   /* explicit Settings action only; stock saves and applies it */

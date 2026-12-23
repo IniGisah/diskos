@@ -476,7 +476,7 @@ void bt_enforce_tx_pscan(void){
         "hciconfig hci0 pscan 2>/dev/null");
 }
 /* Stock V2.57 codec menu: mq_ui 0x455bd0, payloadless VALUE1 0..4.
- * diskOS extends this with aptX (5) and aptX-HD (6). */
+ * diskOS extends this with aptX (5), aptX-HD (6), and LHDC-V5 (7). */
 const char *const BT_CODEC_LABEL[BT_CODEC_N] = {
     "SBC",
     "AAC",
@@ -484,7 +484,8 @@ const char *const BT_CODEC_LABEL[BT_CODEC_N] = {
     "LDAC Standard",
     "LDAC High",
     "aptX",
-    "aptX-HD"
+    "aptX-HD",
+    "LHDC-V5"
 };
 static int bt_mac_valid(const char *mac);
 static int bt_codec_frame_value(const char *mac, int v, char *out, int cap){
@@ -561,6 +562,7 @@ void ui_bt_live_codec_observe(const char *mac, int codec_family, int rate_hz){
         case BC_CODEC_LDAC:    mapped = (pref >= 2 && pref <= 4) ? pref : 3; break;
         case BC_CODEC_APTX:    mapped = 5; break;
         case BC_CODEC_APTX_HD: mapped = 6; break;
+        case BC_CODEC_LHDC_V5: mapped = 7; break;
         default: break;
         }
         if(mapped >= 0){
@@ -581,7 +583,7 @@ void ui_bt_codec_sync_after_route(const char *mac, int choice){
 }
 int ui_bt_codec_set(int value){
     if(ui_get_source_mode() == 2){
-        /* Map TX table index (0=SBC,1=AAC,2..4=LDAC,5=aptX,6=aptX-HD) to RX choice. */
+        /* Map TX table index (0=SBC,1=AAC,2..4=LDAC,5=aptX,6=aptX-HD,7=LHDC-V5) to RX choice. */
         int rx_val = 0;
         switch(value){
             case 0: rx_val = 5; break;
@@ -591,6 +593,7 @@ int ui_bt_codec_set(int value){
             case 4: rx_val = 1; break;
             case 5: rx_val = 3; break;
             case 6: rx_val = 2; break;
+            case 7: rx_val = 6; break;
             default: return -1;
         }
         return ui_bt_rx_codec_set(rx_val);
@@ -1953,7 +1956,8 @@ static void bt_info_apply(const char *raw_buf){
                               !strcasecmp(cname, "AAC") ? BC_CODEC_AAC :
                               !strcasecmp(cname, "LDAC") ? BC_CODEC_LDAC :
                               !strcasecmp(cname, "aptX") ? BC_CODEC_APTX :
-                              (!strcasecmp(cname, "aptX-HD") || !strcasecmp(cname, "aptX HD")) ? BC_CODEC_APTX_HD : 0;
+                              (!strcasecmp(cname, "aptX-HD") || !strcasecmp(cname, "aptX HD")) ? BC_CODEC_APTX_HD :
+                              (!strcasecmp(cname, "LHDC-V5") || !strcasecmp(cname, "LHDC V5") || !strcasecmp(cname, "LHDCV5")) ? BC_CODEC_LHDC_V5 : 0;
                     if(fam > 0) ui_bt_live_codec_observe(g_sel_mac, fam, hz);
                 }
             }

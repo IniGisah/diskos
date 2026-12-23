@@ -1080,6 +1080,7 @@ static void *bt_rx_worker(void *arg){
                         else if(!strcmp(cbuf, "SBC")) snprintf(codec_str, sizeof codec_str, "SBC \xE2\x80\xA2 44.1kHz \xE2\x80\xA2 16bit");
                         else if(!strcmp(cbuf, "aptX")) snprintf(codec_str, sizeof codec_str, "aptX \xE2\x80\xA2 44.1kHz \xE2\x80\xA2 16bit");
                         else if(!strcmp(cbuf, "aptX-HD")) snprintf(codec_str, sizeof codec_str, "aptX HD \xE2\x80\xA2 48kHz \xE2\x80\xA2 24bit");
+                        else if(!strcmp(cbuf, "LHDC-V5")) snprintf(codec_str, sizeof codec_str, "LHDC-V5 \xE2\x80\xA2 96/192kHz \xE2\x80\xA2 24bit");
                         else snprintf(codec_str, sizeof codec_str, "%s", cbuf);
                     }
                 }

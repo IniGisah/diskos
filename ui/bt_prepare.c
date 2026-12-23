@@ -28,6 +28,7 @@ static unsigned codec_family_for_choice(int selected) {
     if (selected >= 2 && selected <= 4) return BC_CODEC_LDAC;
     if (selected == 5) return BC_CODEC_APTX;
     if (selected == 6) return BC_CODEC_APTX_HD;
+    if (selected == 7) return BC_CODEC_LHDC_V5;
     return BC_CODEC_SBC;
 }
 
@@ -37,6 +38,7 @@ static int choice_for_codec_family(unsigned family, int orig_choice) {
     case BC_CODEC_LDAC:    return (orig_choice >= 2 && orig_choice <= 4) ? orig_choice : 3;
     case BC_CODEC_APTX:    return 5;
     case BC_CODEC_APTX_HD: return 6;
+    case BC_CODEC_LHDC_V5: return 7;
     default:               return 0;
     }
 }

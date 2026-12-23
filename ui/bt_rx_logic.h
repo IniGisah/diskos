@@ -705,7 +705,7 @@ static inline int bt_rx_clean_codec_label(const char *raw, char *out, int out_sz
     return 1;
 }
 
-#define BT_RX_CODEC_N 6
+#define BT_RX_CODEC_N 7
 
 static inline const char *bt_rx_codec_cli_name(int idx){
     switch(idx){
@@ -714,6 +714,7 @@ static inline const char *bt_rx_codec_cli_name(int idx){
         case 3:  return "aptX";
         case 4:  return "AAC";
         case 5:  return "SBC";
+        case 6:  return "LHDC-V5";
         case 0:
         default: return "AUTO";
     }
@@ -726,6 +727,7 @@ static inline const char *bt_rx_codec_label(int idx){
         case 3:  return "aptX";
         case 4:  return "AAC";
         case 5:  return "SBC";
+        case 6:  return "LHDC-V5";
         case 0:
         default: return "Auto (Best)";
     }
@@ -738,6 +740,7 @@ static inline int bt_rx_codec_idx_from_name(const char *s){
     if(!strcasecmp(s, "aptX")) return 3;
     if(!strcasecmp(s, "AAC")) return 4;
     if(!strcasecmp(s, "SBC")) return 5;
+    if(!strcasecmp(s, "LHDC-V5") || !strcasecmp(s, "LHDCV5") || !strcasecmp(s, "LHDC")) return 6;
     return 0;
 }
 

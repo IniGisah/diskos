@@ -78,7 +78,8 @@ int bc_parse(const char *text, size_t len, const char *mac, bc_snapshot *out){
               !strcmp(s.codec_name, "AAC") ? BC_CODEC_AAC :
               !strcmp(s.codec_name, "LDAC") ? BC_CODEC_LDAC :
               !strcmp(s.codec_name, "aptX") ? BC_CODEC_APTX :
-              !strcmp(s.codec_name, "aptX-HD") ? BC_CODEC_APTX_HD : BC_CODEC_OTHER;
+              !strcmp(s.codec_name, "aptX-HD") ? BC_CODEC_APTX_HD :
+              (!strcmp(s.codec_name, "LHDC-V5") || !strcmp(s.codec_name, "LHDCV5")) ? BC_CODEC_LHDC_V5 : BC_CODEC_OTHER;
     *out = s; return BC_OK;
 }
 int bc_begin(bc_observer *o, uint64_t route, uint64_t player, const char *mac,

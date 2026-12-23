@@ -10,13 +10,14 @@
 #include <strings.h>
 
 #ifndef BT_CODEC_N
-#define BT_CODEC_N 7
+#define BT_CODEC_N 8
 #endif
 
 #define BTC_AAC     2u
 #define BTC_LDAC    4u
 #define BTC_APTX    8u
 #define BTC_APTX_HD 16u
+#define BTC_LHDC_V5 32u
 
 typedef struct {
     char mac[20];
@@ -79,6 +80,7 @@ static inline const char *bt_tx_codec_cli_name(int choice) {
     case 4: return "LDAC";
     case 5: return "aptX";
     case 6: return "aptX-HD";
+    case 7: return "LHDC-V5";
     default: return "SBC";
     }
 }
@@ -87,6 +89,11 @@ static inline int bt_tx_codec_pick(int choice, unsigned avail, int avail_known) 
     if (choice < 0 || choice >= BT_CODEC_N) return 0;
     if (!avail_known) return 0;
 
+    if (choice == 7) {
+        if (avail & BTC_LHDC_V5) return 7;
+        if (avail & BTC_AAC)     return 1;
+        return 0;
+    }
     if (choice == 6) {
         if (avail & BTC_APTX_HD) return 6;
         if (avail & BTC_APTX)    return 5;
@@ -132,6 +139,8 @@ static inline unsigned bt_tx_codec_parse_avail(const char *info, int *known) {
             else if (j - i == 4 && !strncasecmp(p + i, "LDAC", 4)) m |= BTC_LDAC;
             else if (j - i == 4 && !strncasecmp(p + i, "aptX", 4)) m |= BTC_APTX;
             else if (j - i == 7 && (!strncasecmp(p + i, "aptX-HD", 7) || !strncasecmp(p + i, "aptX_HD", 7))) m |= BTC_APTX_HD;
+            else if ((j - i == 7 && (!strncasecmp(p + i, "LHDC-V5", 7) || !strncasecmp(p + i, "LHDC_V5", 7))) ||
+                     (j - i == 6 && !strncasecmp(p + i, "LHDCV5", 6))) m |= BTC_LHDC_V5;
             i = j > i ? j : i + 1;
         }
         if (!e) break;
@@ -247,6 +256,7 @@ static inline int bt_tx_choice_from_codec_name(const char *name, int pref_choice
     if (!strcasecmp(name, "LDAC")) return (pref_choice >= 2 && pref_choice <= 4) ? pref_choice : 3;
     if (!strcasecmp(name, "aptX")) return 5;
     if (!strcasecmp(name, "aptX-HD") || !strcasecmp(name, "aptX HD")) return 6;
+    if (!strcasecmp(name, "LHDC-V5") || !strcasecmp(name, "LHDC V5") || !strcasecmp(name, "LHDCV5")) return 7;
     return -1;
 }
 
@@ -422,6 +432,7 @@ static inline const char *bt_tx_codec_short_name(int choice) {
     case 4: return "LDAC (High)";
     case 5: return "aptX";
     case 6: return "aptX HD";
+    case 7: return "LHDC-V5";
     default: return "SBC";
     }
 }

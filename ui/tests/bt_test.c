@@ -48,19 +48,21 @@ static void test_tx_codec_frame_and_pick(void) {
     char f[48] = {0};
     assert(bt_tx_codec_frame_value("AA:BB:CC:DD:EE:FF", 4, f, sizeof(f)) == 0);
     assert(strcmp(f, "06b3001D0004AA:BB:CC:DD:EE:FF") == 0);
-    /* aptX (5) / aptX-HD (6) must clamp cleanly to SBC (0) for stock 06b3 */
+    /* aptX (5) / aptX-HD (6) / LHDC-V5 (7) must clamp cleanly to SBC (0) for stock 06b3 */
     assert(bt_tx_codec_frame_value("AA:BB:CC:DD:EE:FF", 5, f, sizeof(f)) == 0);
     assert(strcmp(f, "06b3001D0000AA:BB:CC:DD:EE:FF") == 0);
     assert(bt_tx_codec_frame_value("AA:BB:CC:DD:EE:FF", 6, f, sizeof(f)) == 0);
+    assert(strcmp(f, "06b3001D0000AA:BB:CC:DD:EE:FF") == 0);
+    assert(bt_tx_codec_frame_value("AA:BB:CC:DD:EE:FF", 7, f, sizeof(f)) == 0);
     assert(strcmp(f, "06b3001D0000AA:BB:CC:DD:EE:FF") == 0);
     assert(bt_tx_codec_frame_value("bad", 0, f, sizeof(f)) == -1);
 
     int known = 0;
     unsigned avail = bt_tx_codec_parse_avail(
-        "Available codecs: SBC AAC aptX-HD aptX LDAC\nDelay: 120ms\n", &known);
+        "Available codecs: SBC AAC aptX-HD aptX LDAC LHDC-V5\nDelay: 120ms\n", &known);
     assert(known == 1);
-    assert((avail & (BTC_AAC | BTC_APTX_HD | BTC_APTX | BTC_LDAC)) ==
-           (BTC_AAC | BTC_APTX_HD | BTC_APTX | BTC_LDAC));
+    assert((avail & (BTC_AAC | BTC_APTX_HD | BTC_APTX | BTC_LDAC | BTC_LHDC_V5)) ==
+           (BTC_AAC | BTC_APTX_HD | BTC_APTX | BTC_LDAC | BTC_LHDC_V5));
 
     /* Multi-line wrapping before next key */
     avail = bt_tx_codec_parse_avail(
@@ -72,6 +74,9 @@ static void test_tx_codec_frame_and_pick(void) {
     assert(bt_tx_codec_pick(4, 0, 1) == 0);            /* LDAC -> SBC */
     assert(bt_tx_codec_pick(6, BTC_APTX, 1) == 5);     /* aptX-HD -> aptX */
     assert(bt_tx_codec_pick(6, BTC_AAC, 1) == 1);      /* aptX-HD -> AAC */
+    assert(bt_tx_codec_pick(7, BTC_LHDC_V5, 1) == 7);  /* LHDC-V5 -> LHDC-V5 */
+    assert(bt_tx_codec_pick(7, BTC_AAC, 1) == 1);      /* LHDC-V5 -> AAC */
+    assert(bt_tx_codec_pick(7, 0, 1) == 0);            /* LHDC-V5 -> SBC */
     assert(bt_tx_codec_pick(3, BTC_LDAC, 0) == 0);     /* unknown -> SBC */
 }
 
@@ -843,6 +848,14 @@ static void test_tx_pairing_tws_and_codec_choice_map(void) {
     assert(bt_tx_choice_from_codec_name("LDAC", 1) == 3);
     assert(bt_tx_choice_from_codec_name("aptX", 0) == 5);
     assert(bt_tx_choice_from_codec_name("aptX-HD", 0) == 6);
+    assert(bt_tx_choice_from_codec_name("LHDC-V5", 0) == 7);
+    assert(bt_tx_choice_from_codec_name("LHDCV5", 0) == 7);
+    assert(bt_rx_codec_idx_from_name("LHDC-V5") == 6);
+    assert(bt_rx_codec_idx_from_name("LHDCV5") == 6);
+    assert(strcmp(bt_rx_codec_cli_name(6), "LHDC-V5") == 0);
+    assert(strcmp(bt_rx_codec_label(6), "LHDC-V5") == 0);
+    assert(BT_CODEC_N == 8);
+    assert(BT_RX_CODEC_N == 7);
 }
 
 static void test_bp_verify_quiet_when_was_playing(void) {
