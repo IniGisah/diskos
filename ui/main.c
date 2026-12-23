@@ -6839,8 +6839,9 @@ int main(int argc, char **argv){
                 int on2; unsigned sq2, pq2, gen2; ipc_screen_snapshot(&on2, &sq2, &pq2, &gen2);
                 if(gen2 == inject_gen && sq2 == inject_for && on2 == 0 && pq2 == aa03_seq_seen && !poweroff_inhibit) (void)power_key_inject();
             }
-            /* the player writes its own level ~50 ms after its wake frame: keep the user's (lit or dimmed) */
-            if(lv_tick_elaps(last_blpoll) >= 250){
+            /* the player writes its own level ~50 ms after its wake frame: keep the user's (lit or dimmed).
+             * While bl_state == 2 nothing here writes the backlight, so skip the 4 Hz sysfs read. */
+            if(bl_state != 2 && lv_tick_elaps(last_blpoll) >= 250){
                 last_blpoll = lv_tick_get();
                 int cbr = read_int_file("/sys/class/backlight/backlight/brightness");
                 (void)ui_backlight_take_foreign(NULL, NULL);   /* the frames carry the presses here */
@@ -7038,8 +7039,10 @@ int main(int argc, char **argv){
         uint32_t now=lv_tick_get();
         wait=ui_deadline_min(UINT32_MAX,now,power_next_deadline());
         /* Legacy brightness is an independent physical input with no verified
-         * universal event path. Preserve its 250-ms observation deadline. */
-        wait=ui_deadline_min(wait,now,last_blpoll+250);
+         * universal event path. Preserve its 250-ms observation deadline; on
+         * IPC power-key firmware, dark screen-off does not need that 4 Hz poll. */
+        if(!fw_power_key_driveable() || bl_state != 2)
+            wait=ui_deadline_min(wait,now,last_blpoll+250);
         if(g_draw_dark && bl_state!=2)wait=0; /* wake repaint precedes brightness without another sleep */
         if(back_touch.down || touch_loop.prev_ts==LV_INDEV_STATE_PRESSED)wait=ui_deadline_min(wait,now,now+8);
         else if(bl_state == 2) wait=ui_deadline_min(wait,now,now+500);
