@@ -108,6 +108,15 @@ if [ -f "payload/bluealsa" ]; then BLUEALSA_BIN="payload/bluealsa"; fi
 BLUEALSA_CUSTOM_BIN=""
 if [ -f "payload/bluealsa-custom" ]; then BLUEALSA_CUSTOM_BIN="payload/bluealsa-custom"; fi
 
+BLUEALSA_CLI_BIN=""
+if [ -f "payload/bluealsa-cli" ]; then BLUEALSA_CLI_BIN="payload/bluealsa-cli"; fi
+
+LIBAPTX_BIN=""
+if [ -f "payload/libaptx.so" ]; then LIBAPTX_BIN="payload/libaptx.so"; fi
+
+LIBAPTX_HD_BIN=""
+if [ -f "payload/libaptxHD.so" ]; then LIBAPTX_HD_BIN="payload/libaptxHD.so"; fi
+
 AVRCPD_BIN=""
 if [ -f "payload/diskos-avrcpd" ]; then AVRCPD_BIN="payload/diskos-avrcpd"
 elif [ -f "src/avrcp/diskos-avrcpd" ]; then AVRCPD_BIN="src/avrcp/diskos-avrcpd"
@@ -198,10 +207,13 @@ if [ -n "$WEBSH_BIN" ]; then echo ">> Web script:  $WEBSH_BIN"; fi
 if [ -n "$WEB_DIR" ]; then echo ">> Web assets:  $WEB_DIR/"; fi
 if [ -n "$BLUEALSA_BIN" ]; then echo ">> BlueALSA:    $BLUEALSA_BIN"; fi
 if [ -n "$BLUEALSA_CUSTOM_BIN" ]; then echo ">> BlueALSA bin:$BLUEALSA_CUSTOM_BIN"; fi
+if [ -n "$BLUEALSA_CLI_BIN" ]; then echo ">> BlueALSA CLI:$BLUEALSA_CLI_BIN"; fi
+if [ -n "$LIBAPTX_BIN" ]; then echo ">> aptX shim:   $LIBAPTX_BIN"; fi
+if [ -n "$LIBAPTX_HD_BIN" ]; then echo ">> aptX-HD shim:$LIBAPTX_HD_BIN"; fi
 if [ -n "$AVRCPD_BIN" ]; then echo ">> AVRCP daemon:$AVRCPD_BIN"; fi
 
 # Ensure destination directories exist on device
-run_remote "mkdir -p /usr/data/bin /usr/data/web"
+run_remote "mkdir -p /usr/data/bin /usr/data/web /usr/data/lib"
 
 # 1. Stage mq_ui and verify exact md5 before touching live binary
 echo ">> [1/4] Uploading UI binary to device (/usr/data/mq_ui.new)..."
@@ -242,6 +254,21 @@ if [ -n "$BLUEALSA_CUSTOM_BIN" ]; then
   echo ">> [3c/4] Uploading bluealsa-custom binary (/usr/data/bin/bluealsa-custom)..."
   push_file "$BLUEALSA_CUSTOM_BIN" /usr/data/bin/bluealsa-custom.new
   run_remote 'chmod 755 /usr/data/bin/bluealsa-custom.new && mv -f /usr/data/bin/bluealsa-custom.new /usr/data/bin/bluealsa-custom'
+fi
+if [ -n "$BLUEALSA_CLI_BIN" ]; then
+  echo ">> [3c/4] Uploading bluealsa-cli wrapper (/usr/data/bluealsa-cli)..."
+  push_file "$BLUEALSA_CLI_BIN" /usr/data/bluealsa-cli.new
+  run_remote 'chmod 755 /usr/data/bluealsa-cli.new && mv -f /usr/data/bluealsa-cli.new /usr/data/bluealsa-cli'
+fi
+if [ -n "$LIBAPTX_BIN" ]; then
+  echo ">> [3c/4] Uploading aptX shim (/usr/data/lib/libaptx.so)..."
+  push_file "$LIBAPTX_BIN" /usr/data/lib/libaptx.so.new
+  run_remote 'chmod 755 /usr/data/lib/libaptx.so.new && mv -f /usr/data/lib/libaptx.so.new /usr/data/lib/libaptx.so'
+fi
+if [ -n "$LIBAPTX_HD_BIN" ]; then
+  echo ">> [3c/4] Uploading aptX-HD shim (/usr/data/lib/libaptxHD.so)..."
+  push_file "$LIBAPTX_HD_BIN" /usr/data/lib/libaptxHD.so.new
+  run_remote 'chmod 755 /usr/data/lib/libaptxHD.so.new && mv -f /usr/data/lib/libaptxHD.so.new /usr/data/lib/libaptxHD.so'
 fi
 if [ -n "$AVRCPD_BIN" ]; then
   echo ">> [3d/4] Uploading diskos-avrcpd daemon (/usr/data/diskos-avrcpd)..."
@@ -358,6 +385,9 @@ if [ -x /usr/data/bin/diskos-web.sh ]; then
 fi
 if [ -x /usr/data/bluealsa ] && [ -e /opt/diskos/bin/bluealsa ]; then
   grep -q " /opt/diskos/bin/bluealsa " /proc/mounts || mount -o bind /usr/data/bluealsa /opt/diskos/bin/bluealsa 2>/dev/null || true
+fi
+if [ -x /usr/data/bluealsa-cli ] && [ -e /opt/diskos/bin/bluealsa-cli ]; then
+  grep -q " /opt/diskos/bin/bluealsa-cli " /proc/mounts || mount -o bind /usr/data/bluealsa-cli /opt/diskos/bin/bluealsa-cli 2>/dev/null || true
 fi
 
 player_pid="$(pidof mq_player 2>/dev/null || true)"

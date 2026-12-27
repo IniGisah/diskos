@@ -146,6 +146,15 @@ if [ -f "$REPO_ROOT/payload/bluealsa" ]; then BLUEALSA_BIN="$REPO_ROOT/payload/b
 BLUEALSA_CUSTOM_BIN=""
 if [ -f "$REPO_ROOT/payload/bluealsa-custom" ]; then BLUEALSA_CUSTOM_BIN="$REPO_ROOT/payload/bluealsa-custom"; fi
 
+BLUEALSA_CLI_BIN=""
+if [ -f "$REPO_ROOT/payload/bluealsa-cli" ]; then BLUEALSA_CLI_BIN="$REPO_ROOT/payload/bluealsa-cli"; fi
+
+LIBAPTX_BIN=""
+if [ -f "$REPO_ROOT/payload/libaptx.so" ]; then LIBAPTX_BIN="$REPO_ROOT/payload/libaptx.so"; fi
+
+LIBAPTX_HD_BIN=""
+if [ -f "$REPO_ROOT/payload/libaptxHD.so" ]; then LIBAPTX_HD_BIN="$REPO_ROOT/payload/libaptxHD.so"; fi
+
 AVRCPD_BIN=""
 if [ -f "$REPO_ROOT/payload/diskos-avrcpd" ]; then AVRCPD_BIN="$REPO_ROOT/payload/diskos-avrcpd"
 elif [ -f "$REPO_ROOT/src/avrcp/diskos-avrcpd" ]; then AVRCPD_BIN="$REPO_ROOT/src/avrcp/diskos-avrcpd"
@@ -202,6 +211,9 @@ echo ">> Preparing signed bundle for $BIN (epoch $EPOCH, version $VERSION)..."
 [ -n "$WEB_DIR" ] && echo ">> Web assets:   $WEB_DIR/"
 [ -n "$BLUEALSA_BIN" ] && echo ">> BlueALSA:     $BLUEALSA_BIN"
 [ -n "$BLUEALSA_CUSTOM_BIN" ] && echo ">> BlueALSA bin: $BLUEALSA_CUSTOM_BIN"
+[ -n "$BLUEALSA_CLI_BIN" ] && echo ">> BlueALSA CLI: $BLUEALSA_CLI_BIN"
+[ -n "$LIBAPTX_BIN" ] && echo ">> aptX shim:    $LIBAPTX_BIN"
+[ -n "$LIBAPTX_HD_BIN" ] && echo ">> aptX-HD shim: $LIBAPTX_HD_BIN"
 [ -n "$AVRCPD_BIN" ] && echo ">> AVRCP daemon: $AVRCPD_BIN"
 
 cp "$SIGN_DIR/leaf_pub.pem" "$TMP_BUNDLE/leafpub.pem"
@@ -321,9 +333,10 @@ echo "   Remote integrity check: OK ($REMOTE_SHA)"
 
 # Deploy companion components outside the signed OTA bundle (matching tools/diskos-deploy.sh)
 if [ -n "$WEBD_BIN" ] || [ -n "$WEBSH_BIN" ] || [ -n "$WEB_DIR" ] || \
-   [ -n "$BLUEALSA_BIN" ] || [ -n "$BLUEALSA_CUSTOM_BIN" ] || [ -n "$AVRCPD_BIN" ]; then
+   [ -n "$BLUEALSA_BIN" ] || [ -n "$BLUEALSA_CUSTOM_BIN" ] || [ -n "$BLUEALSA_CLI_BIN" ] || \
+   [ -n "$LIBAPTX_BIN" ] || [ -n "$LIBAPTX_HD_BIN" ] || [ -n "$AVRCPD_BIN" ]; then
     echo ">> Deploying companion components to /usr/data..."
-    run_remote "mkdir -p /usr/data/bin /usr/data/web"
+    run_remote "mkdir -p /usr/data/bin /usr/data/web /usr/data/lib"
     if [ -n "$WEBD_BIN" ]; then
         echo "   Uploading diskos-webd -> /usr/data/bin/diskos-webd"
         push_file "$WEBD_BIN" /usr/data/bin/diskos-webd.new
@@ -348,6 +361,21 @@ if [ -n "$WEBD_BIN" ] || [ -n "$WEBSH_BIN" ] || [ -n "$WEB_DIR" ] || \
         push_file "$BLUEALSA_CUSTOM_BIN" /usr/data/bin/bluealsa-custom.new
         run_remote 'chmod 755 /usr/data/bin/bluealsa-custom.new && mv -f /usr/data/bin/bluealsa-custom.new /usr/data/bin/bluealsa-custom'
     fi
+    if [ -n "$BLUEALSA_CLI_BIN" ]; then
+        echo "   Uploading bluealsa-cli -> /usr/data/bluealsa-cli"
+        push_file "$BLUEALSA_CLI_BIN" /usr/data/bluealsa-cli.new
+        run_remote 'chmod 755 /usr/data/bluealsa-cli.new && mv -f /usr/data/bluealsa-cli.new /usr/data/bluealsa-cli'
+    fi
+    if [ -n "$LIBAPTX_BIN" ]; then
+        echo "   Uploading libaptx.so -> /usr/data/lib/libaptx.so"
+        push_file "$LIBAPTX_BIN" /usr/data/lib/libaptx.so.new
+        run_remote 'chmod 755 /usr/data/lib/libaptx.so.new && mv -f /usr/data/lib/libaptx.so.new /usr/data/lib/libaptx.so'
+    fi
+    if [ -n "$LIBAPTX_HD_BIN" ]; then
+        echo "   Uploading libaptxHD.so -> /usr/data/lib/libaptxHD.so"
+        push_file "$LIBAPTX_HD_BIN" /usr/data/lib/libaptxHD.so.new
+        run_remote 'chmod 755 /usr/data/lib/libaptxHD.so.new && mv -f /usr/data/lib/libaptxHD.so.new /usr/data/lib/libaptxHD.so'
+    fi
     if [ -n "$AVRCPD_BIN" ]; then
         echo "   Uploading diskos-avrcpd -> /usr/data/diskos-avrcpd"
         run_remote 'killall -9 diskos-avrcpd 2>/dev/null || true'
@@ -361,6 +389,9 @@ if [ -n "$WEBD_BIN" ] || [ -n "$WEBSH_BIN" ] || [ -n "$WEB_DIR" ] || \
             fi
             if [ -x /usr/data/bluealsa ] && [ -e /opt/diskos/bin/bluealsa ]; then
                 grep -q " /opt/diskos/bin/bluealsa " /proc/mounts || mount -o bind /usr/data/bluealsa /opt/diskos/bin/bluealsa 2>/dev/null || true
+            fi
+            if [ -x /usr/data/bluealsa-cli ] && [ -e /opt/diskos/bin/bluealsa-cli ]; then
+                grep -q " /opt/diskos/bin/bluealsa-cli " /proc/mounts || mount -o bind /usr/data/bluealsa-cli /opt/diskos/bin/bluealsa-cli 2>/dev/null || true
             fi
         '
     fi
