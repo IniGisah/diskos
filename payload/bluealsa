@@ -21,12 +21,18 @@ set -e
 
 # Prefer standalone libfreeaptx-backed libaptx.so / libaptxHD.so over stock FFmpeg wrappers
 # (stock libavcodec.so.58 is compiled without aptx/aptx_hd decoders).
+# Prepend ahead of any inherited LD_LIBRARY_PATH (stock fiio_init.sh and diskos-app-run
+# export /usr/lib first, which would otherwise shadow our shims).
+_ld_pre=""
 for _ld in /usr/data/lib /opt/diskos/lib /tmp/diskos-app/lib; do
     if [ -d "$_ld" ]; then
-        LD_LIBRARY_PATH="${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}$_ld"
+        _ld_pre="${_ld_pre:+$_ld_pre:}$_ld"
     fi
 done
-[ -n "${LD_LIBRARY_PATH:-}" ] && export LD_LIBRARY_PATH
+if [ -n "$_ld_pre" ]; then
+    LD_LIBRARY_PATH="$_ld_pre${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH
+fi
 
 if [ -z "${DISKOS_BLUEALSA_NO_KILL:-}" ]; then
     killall -9 bluealsa-custom 2>/dev/null || true
@@ -184,6 +190,17 @@ if [ "$IS_CUSTOM" -eq 1 ]; then
     if mkdir -p "$EXEC_DIR" 2>/dev/null && ln -sf "$TARGET" "$EXEC_DIR/bluealsa" 2>/dev/null; then
         EXEC_BIN="$EXEC_DIR/bluealsa"
     fi
+fi
+
+# LHDC-V5 RX level fix: the embedded decoder applies a +0.79 dB trim at
+# 192 kHz / 24-bit on top of its own ~+0.56 dB reconstruction gain (~+1.35 dB
+# total). Loud high-frequency passages then hard-clip into crackle. The
+# decoder's LHDC_RATEPOW hook scales only the 96/192 kHz rate normalization:
+# 0.8882 gives about -1.35 dB at 192 kHz and -0.67 dB at 96 kHz, while
+# 44.1/48 kHz stay unchanged. An inherited LHDC_RATEPOW value is kept.
+if [ "$IS_CUSTOM" -eq 1 ] && [ "$IS_TX" -eq 0 ] && [ -z "${LHDC_RATEPOW:-}" ]; then
+    LHDC_RATEPOW=0.8882
+    export LHDC_RATEPOW
 fi
 
 if [ "$LL_ENABLED" -eq 1 ] && [ "$IS_TX" -eq 0 ]; then

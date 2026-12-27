@@ -43,10 +43,22 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def run_wrapper(self, args, ll_enabled=False, custom_exists=False, rx_codec=None,
-                    custom_loc="opt", tx_ldac_quality=None):
+                    custom_loc="opt", tx_ldac_quality=None, ld_library_path=None, lib_dirs=()):
         env = os.environ.copy()
         env["DISKOS_BLUEALSA_NO_KILL"] = "1"
         env["DISKOS_BLUEALSA_EXEC_DIR"] = str(self.root / "exec_dir")
+        if ld_library_path is not None:
+            env["LD_LIBRARY_PATH"] = ld_library_path
+        else:
+            env.pop("LD_LIBRARY_PATH", None)
+        lib_replacements = {
+            "/usr/data/lib": str(self.usr_data / "lib"),
+            "/opt/diskos/lib": str(self.root / "opt" / "diskos" / "lib"),
+            "/tmp/diskos-app/lib": str(self.root / "tmp_app_lib"),
+        }
+        for orig, target in lib_replacements.items():
+            if orig in lib_dirs:
+                Path(target).mkdir(parents=True, exist_ok=True)
         # Custom mock roots (replace specific paths before broader prefixes)
         wrapper_script = (
             self.wrapper_copy.read_text()
@@ -59,6 +71,12 @@ class TestBlueAlsaWrapper(unittest.TestCase):
             .replace("/usr/data/bt_rx_codec", str(self.usr_data / "bt_rx_codec"))
             .replace("/usr/data/bt_ldac_quality", str(self.usr_data / "bt_ldac_quality"))
             .replace("/usr/data/diskos.conf", str(self.usr_data / "diskos.conf"))
+            .replace(
+                "for _ld in /usr/data/lib /opt/diskos/lib /tmp/diskos-app/lib; do",
+                "for _ld in "
+                + " ".join(lib_replacements[k] for k in ("/usr/data/lib", "/opt/diskos/lib", "/tmp/diskos-app/lib"))
+                + "; do",
+            )
         )
         test_script = self.root / "run_test_wrapper.sh"
         test_script.write_text(wrapper_script)
@@ -89,6 +107,7 @@ class TestBlueAlsaWrapper(unittest.TestCase):
                 custom_bin = self.opt_bin / "bluealsa-custom"
             custom_bin.write_text(
                 f"#!/bin/sh\nprintf 'ARGV0=%s\\n' \"$0\" > {custom_log}\n"
+                f"printf 'LD_LIBRARY_PATH=%s\\n' \"${{LD_LIBRARY_PATH:-}}\" >> {custom_log}\n"
                 f"printf 'COUNT=%d' \"$#\" >> {custom_log}\n"
                 f"for a in \"$@\"; do printf '|%s' \"$a\" >> {custom_log}; done\n"
                 f"printf '\\nCUSTOM: %s\\n' \"$*\" >> {custom_log}\n"
@@ -339,6 +358,37 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertEqual(r_player.returncode, 0, r_player.stderr)
         self.assertIn("Selected codec: LDAC", r_player.stdout)
         self.assertNotIn("Selected codec: LHDC-V5", r_player.stdout)
+
+    def test_wrapper_prepends_aptx_lib_dirs_ahead_of_usr_lib(self):
+        args = ["-S", "--device=hci0", "--profile=a2dp-source"]
+        inherited = "/usr/lib:/usr/lib/pulseaudio/:/usr/data/lib:/usr/data/lib/ffmpeg"
+        res, _, custom_out = self.run_wrapper(
+            args,
+            custom_exists=True,
+            ld_library_path=inherited,
+            lib_dirs=("/usr/data/lib", "/opt/diskos/lib", "/tmp/diskos-app/lib"),
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIsNotNone(custom_out)
+        ld_lines = [l for l in custom_out.splitlines() if l.startswith("LD_LIBRARY_PATH=")]
+        self.assertEqual(len(ld_lines), 1, custom_out)
+        ld_val = ld_lines[0][len("LD_LIBRARY_PATH="):]
+        expected_prefix = ":".join([
+            str(self.usr_data / "lib"),
+            str(self.root / "opt" / "diskos" / "lib"),
+            str(self.root / "tmp_app_lib"),
+        ]) + ":" + inherited
+        self.assertEqual(ld_val, expected_prefix)
+
+    def test_app_edition_stages_libaptx_shims(self):
+        app_run = Path(__file__).resolve().parents[1] / "app_pkg" / "diskos-app-run"
+        self.assertTrue(app_run.is_file(), "app_pkg/diskos-app-run missing")
+        txt = app_run.read_text()
+        self.assertIn('SRC_LIB="$APP_DIR/lib"', txt)
+        self.assertIn('STAGE_LIB="$STAGE/lib"', txt)
+        self.assertIn('mkdir -p "$STAGE_BIN" "$STAGE_LIB"', txt)
+        self.assertIn("for f in libaptx.so libaptxHD.so; do", txt)
+        self.assertIn('cp -f "$SRC_LIB/$f" "$STAGE_LIB/$f"', txt)
 
 
 class TestBtCodecLogic(unittest.TestCase):
