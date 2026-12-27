@@ -114,6 +114,8 @@ static void bt_rx_enter(void){}
 static void ui_status_refresh(void){}
 static void bt_rx_ui_cleanup(void){}
 static int cfg_get_int(const char *k, int d){ (void)k; return d; }
+static int ui_bt_rx_usb_out_enabled(void){ return 0; }
+static int bt_rx_route_usb(void){ return 0; }
 typedef enum { SCR_NOWPLAYING = 0, SCR_WORKMODE } screen_id_t;
 static void screen_show(int s){ (void)s; }
 static int screen_current(void){ return 0; }

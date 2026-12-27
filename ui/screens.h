@@ -157,6 +157,7 @@ int  ui_cast_keys_ok(void);                     /* 16b: all three volume-key ges
 int  ui_set_source_mode(int mode);         /* replay the stock V2.28 switch sequence; 0=ok -1=bad arg */
 int  ui_get_source_mode(void);
 int  ui_usb_dac_connected(void);
+int  ui_bt_rx_usb_out_enabled(void);   /* 1 = Bluetooth Receiving output goes to an external USB DAC */
 int  ui_receiver_active(void); /* Default receiver view hides the entire local theme subtree. */
 int  ui_receiver_in_use(void); /* any non-Local receiver state (owned, switching, uncertain, wire AirPlay): local-only actions refuse */
 int  ui_receiver_transport(const char *cmd); /* receiver prev/play-pause/next from Home, Quick Settings and Now Playing; 0 sent, -1 refused */

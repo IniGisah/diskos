@@ -954,6 +954,7 @@ static void route_uppercase(const char *in, char *out, int cap){
 const char *ui_route_mac(void){ return g_route_mac; }   /* device the player is routed to ('' = local) */
 static _Atomic int g_source_mode = 0;
 int ui_get_source_mode(void){ return g_source_mode; }
+int ui_bt_rx_usb_out_enabled(void){ return cfg_get_int("bt_rx_usb_out", 0) != 0; }
 int ui_local_playback_allowed(void);
 static int route_send(const char *f, int automatic, unsigned gen){
     return automatic ? ipc_send_automatic(f, gen) : ipc_send_cmd(f);
@@ -1665,6 +1666,15 @@ static void route_clear_for_source_switch(void){
     route_state_remove();
     ui_bt_route_prepare_cancel();
 }
+/* BT Receiving output: internal DAC (stock) or external USB DAC (out_dev 3 + gadget 5).
+ * V2.73 mq_player handlers 0666/0642/0657 still exist and store out_dev/gadget/work-mode
+ * separately; the output applier chooses USB host when gadget == 5 and out_dev == 3. */
+static int bt_rx_route_usb(void){
+    debug_serial_suspend_for_usb();
+    if(ipc_send_cmd("0666000C0003") < 0) return -1;   /* out_dev = USB_HOST */
+    if(ipc_send_cmd("0642000C0005") < 0) return -1;   /* gadget 5: DWC2 host + 5V VBUS */
+    return ipc_send_cmd("0657000C0006");               /* work mode 6: BT sink */
+}
 static int source_send(int mode){
     int v = fw_os_ver();
     if(v != 209 && v != 228 && v != 240 && v != 257 && v != 273) return -1;
@@ -1689,6 +1699,7 @@ static int source_send(int mode){
                 route_clear_for_source_switch();
                 modes_output_reset();
                 if(ipc_send_cmd("0818000C0000") < 0) return -1;
+                if(ui_bt_rx_usb_out_enabled()) return bt_rx_route_usb();
                 return ipc_send_cmd("06d5000C0003");
             case 3:
                 debug_serial_suspend_for_usb();
@@ -1728,7 +1739,9 @@ static int source_send(int mode){
             }
             bt_output_suspend_for_rx(g_route_mac);
             route_clear_for_source_switch();
-            if(ipc_send_cmd("0818000C0000") < 0 || ipc_send_cmd("0642000C0000") < 0) return -1;
+            if(ipc_send_cmd("0818000C0000") < 0) return -1;
+            if(ui_bt_rx_usb_out_enabled()) return bt_rx_route_usb();
+            if(ipc_send_cmd("0642000C0000") < 0) return -1;
             return ipc_send_cmd("0657000C0006");
         case 3:
             debug_serial_suspend_for_usb();
@@ -1762,6 +1775,10 @@ int ui_set_source_mode(int mode){
     if(g_sd_phase == SD_UNKNOWN || g_sd_hold || !sd_io_healthy()){ ui_toast("SD access is held this boot"); return -1; }
     if(atomic_load(&g_launch_verdict) != 1){ ui_toast("SD access is not ready yet"); return -1; }
     if(mode == 4 && !fw_has_usb_audio_out()){ ui_toast("USB Audio not supported on this firmware"); return -1; }
+    if(mode == 2 && ui_bt_rx_usb_out_enabled()){
+        if(!fw_has_usb_audio_out()){ ui_toast("USB Audio not supported on this firmware"); return -1; }
+        /* Do not require the DAC card here: the route enables USB host mode and VBUS, which powers the DAC. */
+    }
     if(!ipc_player_ready()){ ui_toast("Player is starting up - try again"); return -1; }
     int prev_mode = atomic_load(&g_source_mode);
     if(mode == 3){

@@ -3972,11 +3972,14 @@ static void bt_view_tick(void){
 
     /* Update Codec */
     if(g_bt_codec_lbl){
+        int usb_out = ui_bt_rx_usb_out_enabled();
+        char badge[96];
         if(st.connected && st.codec[0]){
-            set_label_text_changed(g_bt_codec_lbl, st.codec);
+            if(usb_out) snprintf(badge, sizeof badge, "%s \xC2\xB7 USB DAC", st.codec);
+            set_label_text_changed(g_bt_codec_lbl, usb_out ? badge : st.codec);
             receiver_show(g_bt_codec_badge, 1);
         } else if(st.connected){
-            set_label_text_changed(g_bt_codec_lbl, "BT Audio");
+            set_label_text_changed(g_bt_codec_lbl, usb_out ? "BT Audio \xC2\xB7 USB DAC" : "BT Audio");
             receiver_show(g_bt_codec_badge, 1);
         } else {
             receiver_show(g_bt_codec_badge, 0);

@@ -78,6 +78,7 @@ This fork builds upon upstream [b0hemia/diskos v1.3.0](https://github.com/b0hemi
 | <img src="docs/tour/mode-lockdown-bt.png" width="220" alt="Mode Lockdown Bluetooth Receiver"><br><sub>AVRCP phone controls & LDAC badge</sub> | <img src="docs/tour/bt-devices.png" width="220" alt="Now Playing Options Hub"><br><sub>Select Devices</sub> | <img src="docs/tour/bt-codec.png" width="220" alt="Now Playing Options Hub"><br><sub>Select codec</sub> |
 
 ### External USB DAC Host Audio (Mode 4)
+- **BT to USB DAC**: A new Source row combines Bluetooth Receiving (A2DP sink from a phone) with external USB DAC output (`0642 5` host gadget + `0666 3` USB_HOST + `0657 6` BT sink). Requires a connected USB DAC; plain Bluetooth Receiving clears the flag and uses the internal DACs again.
 - **Host Power Sequencing**: Verifies firmware capabilities (`fw_has_usb_audio_out()`), allowing the DWC2 USB controller to enter host mode and supply 5V VBUS power before enumerating the external DAC.
 - **Unblocked Local Playback**: Permits Mode 4 in local playback checks, coldplug mounting, and playlist playback routines.
 - **Dedicated Mode Lockdown**: Full-screen status and transport hub for external USB DAC output with sample-rate badges and safe edge-swipe navigation.
@@ -118,7 +119,7 @@ This fork builds upon upstream [b0hemia/diskos v1.3.0](https://github.com/b0hemi
 - **Wireless Streaming with Beam** — Stream audio wirelessly from the Disc's MicroSD card to Google Cast devices and Apple AirPlay speakers or TVs over local Wi-Fi, using the player as a remote control.
 - **AirPlay Receiving** — Turn the Disc into a wireless Hi-Fi AirPlay receiver from iOS, iPadOS, and macOS with synchronized volume and live metadata display (requires stock firmware V2.40 or V2.57).
 - **Comprehensive Bluetooth Stack** — High-resolution bidirectional Bluetooth supporting LDAC, aptX-HD, aptX, AAC, and SBC, smart paired host management, live codec switching, low-latency mode (~80–120ms), and full AVRCP earbud touch playback controls (Play, Pause, Next, Prev) via dedicated `diskos-avrcpd` bridge.
-- **External USB DAC Host Audio** — Bit-perfect digital audio output to external USB DACs over USB-C OTG (Mode 4).
+- **External USB DAC Host Audio** — Bit-perfect digital audio output to external USB DACs over USB-C OTG (Mode 4), plus **BT to USB DAC** source (phone -> Disc Bluetooth receiving -> external USB DAC).
 - **Browser Remote Control & Web UI** — Built-in lightweight HTTP/WebSocket daemon (`diskos-webd`) on port 8080 for wireless playback control, queue jumping, volume management, and direct drag-and-drop MicroSD file uploads over Wi-Fi.
 - **Dedicated Mode Lockdown** — Distraction-free full-screen dashboards for USB DAC Host Mode, Bluetooth Audio Sink (with phone AVRCP controls), and USB Mass Storage.
 - **Power, Battery Protection & Clock Sync** — SGM41513 hardware charging limits/current/temperature cutoffs, CW2217 live mA fuel-gauge telemetry, 24-hour circular usage dial, manual NTP **Sync Time Now**, optional Touch-to-Wake (CST816T deep sleep at 0mA), zero-blink single-press power button wake, and multi-stage safe shutdown.

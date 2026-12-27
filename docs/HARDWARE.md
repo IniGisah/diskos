@@ -221,7 +221,7 @@ LHDC-V5 bidirectionally; see [COMMAND_MAP.md](COMMAND_MAP.md).
 | USB-DAC mode | stock "UAC" work-mode reconfigures the gadget to **USB Audio Class** (device-as-DAC for a host PC) |
 | USB Audio | stock V2.40/V2.57 "USB AUDIO" work-mode switches DWC2 to **USB host mode**, turns on SGM41513 5V VBUS OTG boost, and routes audio out to an external USB DAC via `snd-usb-audio` |
 
-**USB Host Mode (V2.40 / V2.57):** DWC2 OTG host mode is supported in V2.40 and V2.57 firmware (`0642000C0005` gadget selector + `0666000C0003` output route). The device powers the external DAC with 5V via the SGM41513 battery charger/boost controller and outputs digital audio over USB-C. diskOS exposes this under Working Mode as "USB Audio".
+**USB Host Mode (V2.40 / V2.57):** DWC2 OTG host mode is supported in V2.40 and V2.57 firmware (`0642000C0005` gadget selector + `0666000C0003` output route). The device powers the external DAC with 5V via the SGM41513 battery charger/boost controller and outputs digital audio over USB-C. diskOS exposes this under Working Mode as "USB Audio". The same host route can be combined with Bluetooth Receiving (work mode 6, A2DP sink) as "BT to USB DAC": phone -> Disc over Bluetooth -> external USB DAC over USB-C. On V2.73, `mq_player` keeps output device, gadget selector and work mode in separate fields and its output applier selects USB host when gadget = 5 and out_dev = 3 (RE-verified; end-to-end hardware audio unverified).
 The stock player also provides a `storage_demo` card-reader gadget. Do not mount or access the SD locally while it is exported to a computer; concurrent access can corrupt the card.
 
 ---

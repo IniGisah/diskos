@@ -282,7 +282,7 @@ The tables show diskOS's defaults. Artists, Play Through Folders, Automatic Time
 
 ### Settings: Audio
 
-Audio controls equalization, DAC options and output limits. External USB Audio routes the Disc's local music player through an external USB DAC or dongle over USB-C OTG (Mode 4).
+Audio controls equalization, DAC options and output limits. External USB Audio routes the Disc's local music player through an external USB DAC or dongle over USB-C OTG (Mode 4). In Source, **BT to USB DAC** does the same for Bluetooth Receiving: the phone streams to the Disc over Bluetooth and the Disc sends the audio out to the external USB DAC. Connect the USB DAC first; choosing plain **Bluetooth Receiving** returns the output to the internal DACs.
 
 #### Equalizer
 

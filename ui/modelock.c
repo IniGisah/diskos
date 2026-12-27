@@ -85,6 +85,13 @@ static int s_rx_paired_cache_valid = 0;
 static uint64_t s_rx_enter_ms = 0;
 static uint64_t s_last_hci_heal_ms = 0;
 static uint64_t s_last_btd_heal_ms = 0;
+/* BT to USB DAC hotplug recovery (owned by the RX worker). */
+static int s_bt_usb_present = 0;
+static int s_bt_usb_removed = 0;
+static int s_bt_usb_paused_by_unplug = 0;
+static uint64_t s_bt_usb_play_at = 0;
+static uint64_t s_bt_usb_stall_since = 0;
+static uint64_t s_bt_usb_last_recover = 0;
 static char g_bt_player_path[96] = {0};
 static lv_timer_t *g_poll_timer = NULL;
 
@@ -460,6 +467,12 @@ void bt_rx_enter(void){
     rx_u64_store(&s_rx_enter_ms, rx_now_ms());
     rx_u64_store(&s_last_hci_heal_ms, 0);
     rx_u64_store(&s_last_btd_heal_ms, 0);
+    s_bt_usb_present = 0;
+    s_bt_usb_removed = 0;
+    s_bt_usb_paused_by_unplug = 0;
+    s_bt_usb_play_at = 0;
+    s_bt_usb_stall_since = 0;
+    s_bt_usb_last_recover = 0;
     bt_rx_worker_ensure();
 }
 
@@ -565,10 +578,99 @@ void bt_rx_get_progress(uint32_t *out_elapsed_ms, uint32_t *out_dur_ms, int *out
     if(out_fraction) *out_fraction = frac;
 }
 
+/* BT to USB DAC hotplug recovery helpers. The player does not reopen the USB output while
+ * the A2DP sink stream stays active across a DAC unplug/replug; pausing the phone on removal
+ * and resuming it after the DAC returns restarts the stream and makes the player open the
+ * new USB PCM device, without restarting the Bluetooth sink or disconnecting the phone. */
+static int rx_usb_card_index(void){
+    FILE *f = fopen("/proc/asound/cards", "r");
+    if(!f) return -1;
+    char line[256];
+    int idx = -1;
+    while(fgets(line, sizeof line, f)){
+        if(strchr(line, '[') && strstr(line, "USB-Audio")){
+            int n = atoi(line);
+            if(n >= 0) idx = n;
+            break;
+        }
+    }
+    fclose(f);
+    return idx;
+}
+
+static int rx_usb_pcm_running(int card){
+    if(card < 0) return 0;
+    for(int d = 0; d < 8; d++){
+        char path[80];
+        snprintf(path, sizeof path, "/proc/asound/card%d/pcm%dp/sub0/status", card, d);
+        FILE *f = fopen(path, "r");
+        if(!f) continue;
+        char line[96] = {0};
+        if(fgets(line, sizeof line, f) && strstr(line, "RUNNING")){
+            fclose(f);
+            return 1;
+        }
+        fclose(f);
+    }
+    return 0;
+}
+
+static void rx_bt_usb_avrcp(const char *dbus_mac, const char *method){
+    if(!dbus_mac || !dbus_mac[0] || !method || !method[0]) return;
+    char cmd[256];
+    snprintf(cmd, sizeof cmd,
+        "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+        "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.%s >/dev/null 2>&1",
+        dbus_mac, method);
+    rx_bg_system(cmd);
+}
+
+/* Recreate the phone's A2DP sink transport on DAC replug without touching bluetoothd/bluealsa
+ * or the ACL link. BlueALSA then emits InterfacesAdded again, which makes mq_player restart its
+ * BT sink capture and open the new USB PCM. */
+static void rx_bt_usb_reopen_a2dp(const char *dbus_mac, int resume_play){
+    if(!dbus_mac || !dbus_mac[0]) return;
+    char cmd[900];
+    snprintf(cmd, sizeof cmd,
+        "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+        "/org/bluez/hci0/dev_%s org.bluez.Device1.DisconnectProfile "
+        "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1; "
+        "sleep 0.4; "
+        "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.bluez "
+        "/org/bluez/hci0/dev_%s org.bluez.Device1.ConnectProfile "
+        "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1; "
+        "sleep 2; "
+        "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+        "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.Play >/dev/null 2>&1; "
+        "sleep 2; "
+        "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+        "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.Play >/dev/null 2>&1",
+        dbus_mac, dbus_mac, dbus_mac, dbus_mac);
+    if(!resume_play){
+        /* Keep the profile reconnect; do not start playback if the phone was paused. */
+        snprintf(cmd, sizeof cmd,
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "/org/bluez/hci0/dev_%s org.bluez.Device1.DisconnectProfile "
+            "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1; "
+            "sleep 0.4; "
+            "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.bluez "
+            "/org/bluez/hci0/dev_%s org.bluez.Device1.ConnectProfile "
+            "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1",
+            dbus_mac, dbus_mac);
+    }
+    rx_bg_system(cmd);
+}
+
 static void rx_heal_ipc_async_cb(void *arg){
     (void)arg;
     if(ui_get_source_mode() == 2){
-        ipc_send_cmd(fw_os_ver() == 273 ? "06d5000C0003" : "0657000C0006");
+        if(ui_bt_rx_usb_out_enabled()){
+            ipc_send_cmd("0666000C0003");
+            ipc_send_cmd("0642000C0005");
+            ipc_send_cmd("0657000C0006");
+        } else {
+            ipc_send_cmd(fw_os_ver() == 273 ? "06d5000C0003" : "0657000C0006");
+        }
     }
 }
 
@@ -1171,6 +1273,67 @@ static void *bt_rx_worker(void *arg){
             ui_notify(UI_WAKE_BT);
         }
         pthread_mutex_unlock(&g_bt_mu);
+
+        /* BT to USB DAC: recover audio after the DAC is unplugged and plugged back. */
+        if(ui_bt_rx_usb_out_enabled()){
+            int card = rx_usb_card_index();
+            int present = (card >= 0);
+            uint64_t now2 = rx_now_ms();
+            if(present && !s_bt_usb_present){
+                s_bt_usb_present = 1;
+                diskos_trace("bt_usb: USB DAC attached (card%d)", card);
+                /* Schedule the A2DP profile reopen after the card has settled. */
+                if(s_bt_usb_removed && dbus_mac[0] && !s_bt_usb_play_at) s_bt_usb_play_at = now2 + 800;
+                s_bt_usb_stall_since = 0;
+            } else if(!present && s_bt_usb_present){
+                s_bt_usb_present = 0;
+                s_bt_usb_removed = 1;
+                s_bt_usb_stall_since = 0;
+                s_bt_usb_play_at = 0;
+                diskos_trace("bt_usb: USB DAC removed");
+                if(is_play && dbus_mac[0]){
+                    rx_bt_usb_avrcp(dbus_mac, "Pause");
+                    s_bt_usb_paused_by_unplug = 1;
+                } else {
+                    s_bt_usb_paused_by_unplug = 0;
+                }
+            }
+            if(s_bt_usb_play_at && now2 >= s_bt_usb_play_at){
+                s_bt_usb_play_at = 0;
+                if(present && dbus_mac[0]){
+                    int resume = s_bt_usb_paused_by_unplug;
+                    s_bt_usb_removed = 0;
+                    s_bt_usb_paused_by_unplug = 0;
+                    rx_bt_usb_reopen_a2dp(dbus_mac, resume);
+                    diskos_trace("bt_usb: reopened A2DP sink after DAC replug (play=%d)", resume);
+                }
+            }
+            if(s_bt_usb_removed && present && dbus_mac[0] && !s_bt_usb_play_at){
+                s_bt_usb_play_at = now2 + 800;
+            }
+            if(present && is_play && !rx_usb_pcm_running(card) && !s_bt_usb_play_at){
+                if(s_bt_usb_stall_since == 0) s_bt_usb_stall_since = now2;
+                else if(now2 - s_bt_usb_stall_since > 2500 &&
+                        (s_bt_usb_last_recover == 0 || now2 - s_bt_usb_last_recover > 6000) &&
+                        dbus_mac[0]){
+                    diskos_trace("bt_usb: DAC present but PCM idle while playing; restarting stream");
+                    rx_bt_usb_avrcp(dbus_mac, "Pause");
+                    s_bt_usb_paused_by_unplug = 1;
+                    s_bt_usb_play_at = now2 + 900;
+                    s_bt_usb_stall_since = 0;
+                    s_bt_usb_last_recover = now2;
+                }
+            } else {
+                s_bt_usb_stall_since = 0;
+            }
+        } else {
+            s_bt_usb_present = 0;
+            s_bt_usb_removed = 0;
+            s_bt_usb_paused_by_unplug = 0;
+            s_bt_usb_play_at = 0;
+            s_bt_usb_stall_since = 0;
+            s_bt_usb_last_recover = 0;
+        }
 
         rx_worker_sleep_ms(1500);
     }

@@ -26,6 +26,7 @@ typedef struct { int action; const char *name, *sub; } modeinfo_t;
 static const modeinfo_t MODES[] = {
     { 0, "Local Playback",      "Play from the microSD card" },
     { 2, "Bluetooth Receiving", "Play audio sent from a phone" },
+    { SOURCE_BT_USB, "BT to USB DAC", "Phone audio to an external USB DAC" },
     { SOURCE_AIRPLAY, "AirPlay Receiving", "Play audio sent from an iPhone or Mac" },
     { 1, "USB DAC",             "Be a USB sound card for a PC" },
     { 3, "USB Storage",         "Open the card on a computer" },
@@ -256,7 +257,11 @@ int modes_output_mode_switch(int target){ return out_switch(target, 1); }
 int modes_pcm_quiet(void){ return out_pcm_probe(1); }   /* Cast requires every playback PCM explicitly closed */
 
 /* Actions are independent of row order in production and test layouts. */
-static int shown_mode(int src){ return mode_row(src == 0 && modes_output_route() == OUT_USB ? SOURCE_USB_AUDIO : src); }
+static int shown_mode(int src){
+    if(src == 0 && modes_output_route() == OUT_USB) return mode_row(SOURCE_USB_AUDIO);
+    if(src == 2 && ui_bt_rx_usb_out_enabled()) return mode_row(SOURCE_BT_USB);
+    return mode_row(src);
+}
 
 static void mark_selected_mode(int cur){
     for(int i=0;i<N_MODES;i++){
@@ -318,7 +323,7 @@ static void settle_cb(lv_timer_t *t){
     }
     /* intended == 2 (BT receiving) is gadget-invisible and needs a phone to connect - no reliable
      * readback here, so show the intent without asserting a false confirmation. */
-    if(intended == SOURCE_USB_AUDIO || intended == SOURCE_AIRPLAY) show = ui_get_source_mode();   /* USB Audio: not visible in the gadget state; the route we last set decides */
+    if(intended == SOURCE_USB_AUDIO || intended == SOURCE_BT_USB || intended == SOURCE_AIRPLAY) show = ui_get_source_mode();   /* USB Audio / BT to USB DAC: not visible in the gadget state; the route we last set decides */
     mark_selected_mode(shown_mode(show));
 }
 
@@ -362,6 +367,20 @@ static void row_cb(lv_event_t *e){
         }
         return;
     }
+    if(m == SOURCE_BT_USB){   /* Bluetooth Receiving from a phone, output to an external USB DAC */
+        if(!fw_has_usb_audio_out()){ ui_toast("USB Audio not supported on this firmware"); return; }
+        /* Do not require the DAC card here: the route enables USB host mode and VBUS, which powers the DAC. */
+        cfg_set_int("bt_rx_usb_out", 1);
+        if(ui_set_source_mode(2) == 0){
+            g_last_switch = lv_tick_get();
+            g_pending_mode = m; mark_pending(mode_row(m));
+            if(g_settle) lv_timer_del(g_settle);
+            g_settle = lv_timer_create(settle_cb, 500, NULL);
+            ui_toast("Switching to USB DAC output");
+        }
+        return;
+    }
+    if(m == 2) cfg_set_int("bt_rx_usb_out", 0);   /* plain Bluetooth Receiving plays through the internal DAC */
     if(m == 0 && ui_get_source_mode() != 2 && (ui_receiver_active() || ui_receiver_exit_needs_confirm())){
         ui_receiver_return();
         return;
@@ -417,7 +436,7 @@ void modes_create(lv_obj_t *root){
 
     for(int i=0;i<N_MODES;i++){
         if(MODES[i].action == SOURCE_AIRPLAY && !receiver_available()) continue;
-        if(MODES[i].action == 4 && !fw_has_usb_audio_out()) continue;
+        if((MODES[i].action == 4 || MODES[i].action == SOURCE_BT_USB) && !fw_has_usb_audio_out()) continue;
         lv_obj_t *row = lv_button_create(col);
         g_row[i] = row;
         lv_obj_remove_style_all(row);

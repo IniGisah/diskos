@@ -4,6 +4,12 @@ All notable changes to diskOS are documented here.
 
 Entries follow the Keep a Changelog format, with Added, Changed, and Fixed categories where applicable.
 
+## [Unreleased]
+
+### Added
+
+- **BT to USB DAC (phone -> Bluetooth receiving -> external USB DAC)** (`ui/modes.c`, `ui/main.c`, `ui/modes.h`, `ui/screens.h`, `ui/modelock.c`, `ui/ui.c`, `docs/COMMAND_MAP.md`, `docs/HARDWARE.md`): New Source row sends `0818`, `0666 3` (out_dev USB_HOST), `0642 5` (DWC2 host + 5V VBUS), `0657 6` (BT sink), and persists `bt_rx_usb_out=1`. Plain Bluetooth Receiving clears the flag and keeps the internal DAC route. BT receiving view shows `· USB DAC` in the codec badge. Verified on V2.73 hardware: phone -> Bluetooth -> USB DAC playback works at 192 kHz. **DAC replug recovery**: when the DAC is unplugged, diskOS pauses the phone; when it returns, diskOS reconnects the phone A2DP profile and resumes playback so `mq_player` opens the new USB PCM. The Bluetooth sink and the phone ACL link stay up during recovery.
+
 ## [1.9.2] - 2026-12-23
 
 Patch release adding **1% RX/TX Bluetooth battery reporting** (`HFP 1.7` HF Indicators with `+IPHONEACCEV` fallback) and fixing the **first-connect TX `LHDC-V5` race condition** against `mq_player`'s async `SelectCodec`.

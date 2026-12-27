@@ -6,7 +6,7 @@
 /* Output route (stock: Settings > SPDIF). See modes.c. The SPDIF row exists
  * only in builds made with -DDISKOS_TEST_OUTPUTS (device-unverified); the code below is always
  * built and is a no-op equivalent of the old preamble while the route is the internal DAC. */
-enum { SOURCE_AIRPLAY = 0x101, SOURCE_USB_AUDIO = 0x200 };
+enum { SOURCE_AIRPLAY = 0x101, SOURCE_USB_AUDIO = 0x200, SOURCE_BT_USB = 0x201 };
 int modes_receiver_quiet(void); /* strict closed-PCM proof, no mutation */
 int modes_local_teardown(unsigned generation); /* one guarded Local reselect, no start */
 int modes_beam_lock(unsigned generation);       /* beam interlock: 0657000C0002 (NO_WORK_MODE) so the stock play/pause key cannot start the Disc */
