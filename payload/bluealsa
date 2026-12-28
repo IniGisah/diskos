@@ -91,6 +91,7 @@ HAS_SINK=0
 HAS_HFP=0
 HAS_LDAC_ABR=0
 HAS_LDAC_QUAL=0
+HAS_INIT_VOL=0
 for arg in "$@"; do
     case "$arg" in
         *a2dp-source*)    HAS_SOURCE=1 ;;
@@ -98,6 +99,7 @@ for arg in "$@"; do
         *hfp-*)           HAS_HFP=1 ;;
         --ldac-abr)       HAS_LDAC_ABR=1 ;;
         --ldac-quality=*) HAS_LDAC_QUAL=1 ;;
+        --initial-volume=*|--initial-volume) HAS_INIT_VOL=1 ;;
     esac
 done
 
@@ -181,6 +183,21 @@ else
     fi
     if [ "$HAS_LDAC_QUAL" -eq 0 ]; then
         set -- "$@" "--ldac-quality=standard"
+    fi
+    if [ "$HAS_INIT_VOL" -eq 0 ]; then
+        RX_INIT_VOL=48
+        if [ -f /usr/data/bt_rx_init_vol ]; then
+            _v="$(cat /usr/data/bt_rx_init_vol 2>/dev/null | tr -d '\r\n ')"
+            case "$_v" in
+                ''|*[!0-9]*) ;;
+                *)
+                    if [ "$_v" -ge 0 ] && [ "$_v" -le 100 ]; then
+                        RX_INIT_VOL="$_v"
+                    fi
+                    ;;
+            esac
+        fi
+        set -- "$@" "--initial-volume=$RX_INIT_VOL"
     fi
 fi
 

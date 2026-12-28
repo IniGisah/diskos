@@ -43,7 +43,8 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.tmpdir.cleanup()
 
     def run_wrapper(self, args, ll_enabled=False, custom_exists=False, rx_codec=None,
-                    custom_loc="opt", tx_ldac_quality=None, ld_library_path=None, lib_dirs=()):
+                    custom_loc="opt", tx_ldac_quality=None, ld_library_path=None, lib_dirs=(),
+                    rx_init_vol=None):
         env = os.environ.copy()
         env["DISKOS_BLUEALSA_NO_KILL"] = "1"
         env["DISKOS_BLUEALSA_EXEC_DIR"] = str(self.root / "exec_dir")
@@ -69,6 +70,7 @@ class TestBlueAlsaWrapper(unittest.TestCase):
             .replace("/usr/bin/bluealsa", str(self.stock_bluealsa))
             .replace("/usr/data/bt_rx_ll", str(self.usr_data / "bt_rx_ll"))
             .replace("/usr/data/bt_rx_codec", str(self.usr_data / "bt_rx_codec"))
+            .replace("/usr/data/bt_rx_init_vol", str(self.usr_data / "bt_rx_init_vol"))
             .replace("/usr/data/bt_ldac_quality", str(self.usr_data / "bt_ldac_quality"))
             .replace("/usr/data/diskos.conf", str(self.usr_data / "diskos.conf"))
             .replace(
@@ -91,6 +93,11 @@ class TestBlueAlsaWrapper(unittest.TestCase):
             (self.usr_data / "bt_rx_codec").write_text(f"{rx_codec}\n")
         elif (self.usr_data / "bt_rx_codec").exists():
             (self.usr_data / "bt_rx_codec").unlink()
+
+        if rx_init_vol is not None:
+            (self.usr_data / "bt_rx_init_vol").write_text(f"{rx_init_vol}\n")
+        elif (self.usr_data / "bt_rx_init_vol").exists():
+            (self.usr_data / "bt_rx_init_vol").unlink()
 
         if tx_ldac_quality is not None:
             (self.usr_data / "bt_ldac_quality").write_text(f"{tx_ldac_quality}\n")
@@ -325,6 +332,29 @@ class TestBlueAlsaWrapper(unittest.TestCase):
         self.assertIn(b"/A2DP/LHDCV5/sink", data)
         self.assertIn(b"libaptx.so", data)
         self.assertIn(b"libaptxHD.so", data)
+
+    def test_rx_initial_volume_default_and_override(self):
+        args = ["-S", "--device=hci0", "--profile=a2dp-sink", "-p", "hfp-ag"]
+        res, _, out = self.run_wrapper(args, custom_exists=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--initial-volume=48", out)
+
+        res, _, out = self.run_wrapper(args, custom_exists=True, rx_init_vol="35")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--initial-volume=35", out)
+        self.assertNotIn("--initial-volume=48", out)
+
+        for bad in ("999", "abc", ""):
+            res, _, out = self.run_wrapper(args, custom_exists=True, rx_init_vol=bad)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("--initial-volume=48", out)
+
+        res, _, out = self.run_wrapper([*args, "--initial-volume=25"], custom_exists=True, rx_init_vol="35")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("--initial-volume=25", out)
+        self.assertNotIn("--initial-volume=35", out)
+        self.assertNotIn("--initial-volume=48", out)
+        self.assertEqual(out.count("--initial-volume="), 2)  # once in |arg list, once in CUSTOM: line
 
     def test_rx_codec_lhdc_v5_selection_and_ll_override(self):
         args = ["-S", "--device=hci0", "--profile=a2dp-sink", "-p", "hfp-ag"]

@@ -92,6 +92,11 @@ static int s_bt_usb_paused_by_unplug = 0;
 static uint64_t s_bt_usb_play_at = 0;
 static uint64_t s_bt_usb_stall_since = 0;
 static uint64_t s_bt_usb_last_recover = 0;
+static _Atomic int s_bt_usb_recovering = 0;
+static _Atomic int s_bt_usb_tip_evt = 0; /* 0=none, 1=removed, 2=added, 3=removed+added */
+static uint64_t s_bt_usb_recover_until = 0;
+static _Atomic int s_bt_rx_last_ba_vol = -1; /* raw BlueALSA A2DP volume 0..127 */
+static int s_bt_rx_saved_init_pct = -1;      /* last persisted 1..100 in /usr/data/bt_rx_init_vol */
 static char g_bt_player_path[96] = {0};
 static lv_timer_t *g_poll_timer = NULL;
 
@@ -414,6 +419,7 @@ static void rx_worker_sleep_ms(int ms){
 }
 
 static void *bt_rx_worker(void *arg);
+static int  rx_spawn_worker(void *(*fn)(void *), void *arg);
 static void rx_state_clear_conn_locked(void);
 static void rx_state_clear_locked(void);
 static void rx_mac_to_dbus(const char *mac, char *out, size_t cap);
@@ -473,6 +479,9 @@ void bt_rx_enter(void){
     s_bt_usb_play_at = 0;
     s_bt_usb_stall_since = 0;
     s_bt_usb_last_recover = 0;
+    atomic_store(&s_bt_usb_recovering, 0);
+    atomic_store(&s_bt_usb_tip_evt, 0);
+    rx_u64_store(&s_bt_usb_recover_until, 0);
     bt_rx_worker_ensure();
 }
 
@@ -615,50 +624,169 @@ static int rx_usb_pcm_running(int card){
     return 0;
 }
 
-static void rx_bt_usb_avrcp(const char *dbus_mac, const char *method){
+void bt_rx_usb_hotplug_notify(int attached){
+    if(!attached){
+        atomic_store(&s_bt_usb_tip_evt, 1);
+    } else {
+        int prev = atomic_load(&s_bt_usb_tip_evt);
+        atomic_store(&s_bt_usb_tip_evt, prev == 1 ? 3 : 2);
+    }
+    rx_worker_poke();
+}
+
+static void rx_bt_usb_avrcp(const char *dbus_mac, const char *player_path, const char *method){
     if(!dbus_mac || !dbus_mac[0] || !method || !method[0]) return;
-    char cmd[256];
-    snprintf(cmd, sizeof cmd,
-        "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
-        "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.%s >/dev/null 2>&1",
-        dbus_mac, method);
+    char cmd[640];
+    if(player_path && player_path[0] && bt_rx_path_safe(player_path)){
+        snprintf(cmd, sizeof cmd,
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.%s >/dev/null 2>&1 || "
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "%s org.bluez.MediaPlayer1.%s >/dev/null 2>&1",
+            dbus_mac, method, player_path, method);
+    } else {
+        snprintf(cmd, sizeof cmd,
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.%s >/dev/null 2>&1 || "
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "/org/bluez/hci0/dev_%s/player0 org.bluez.MediaPlayer1.%s >/dev/null 2>&1",
+            dbus_mac, method, dbus_mac, method);
+    }
     rx_bg_system(cmd);
+}
+
+typedef struct {
+    char dbus_mac[32];
+    char player_path[96];
+    int resume_play;
+} rx_bt_usb_recover_req_t;
+
+static void rx_bt_usb_avrcp_sync(const char *dbus_mac, const char *player_path, const char *method){
+    if(!dbus_mac || !dbus_mac[0] || !method || !method[0]) return;
+    char cmd[640];
+    if(player_path && player_path[0] && bt_rx_path_safe(player_path)){
+        snprintf(cmd, sizeof cmd,
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.%s >/dev/null 2>&1 || "
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "%s org.bluez.MediaPlayer1.%s >/dev/null 2>&1",
+            dbus_mac, method, player_path, method);
+    } else {
+        snprintf(cmd, sizeof cmd,
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.%s >/dev/null 2>&1 || "
+            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+            "/org/bluez/hci0/dev_%s/player0 org.bluez.MediaPlayer1.%s >/dev/null 2>&1",
+            dbus_mac, method, dbus_mac, method);
+    }
+    rx_run_cap_ex(cmd, NULL, 0, 2000, 0, NULL);
+}
+
+static void rx_save_init_vol_pct(int pct){
+    if(pct < 1) pct = 1;
+    if(pct > 100) pct = 100;
+    if(pct == s_bt_rx_saved_init_pct) return;
+    static const char *path = "/usr/data/bt_rx_init_vol";
+    static const char *tmp  = "/usr/data/bt_rx_init_vol.tmp";
+    FILE *wf = fopen(tmp, "w");
+    if(!wf) return;
+    fprintf(wf, "%d\n", pct);
+    if(fclose(wf) == 0 && rename(tmp, path) == 0){
+        s_bt_rx_saved_init_pct = pct;
+    } else {
+        unlink(tmp);
+    }
 }
 
 /* Recreate the phone's A2DP sink transport on DAC replug without touching bluetoothd/bluealsa
  * or the ACL link. BlueALSA then emits InterfacesAdded again, which makes mq_player restart its
  * BT sink capture and open the new USB PCM. */
-static void rx_bt_usb_reopen_a2dp(const char *dbus_mac, int resume_play){
-    if(!dbus_mac || !dbus_mac[0]) return;
-    char cmd[900];
+static void *rx_bt_usb_recover_worker(void *arg){
+    rx_bt_usb_recover_req_t *req = (rx_bt_usb_recover_req_t *)arg;
+    char cmd[1600];
+    char vol_cmd[96] = {0};
+    char out[128] = {0};
+    int saved_vol = atomic_load(&s_bt_rx_last_ba_vol);
+    if(saved_vol >= 0 && saved_vol <= 127){
+        snprintf(vol_cmd, sizeof vol_cmd, "bluealsa-cli volume \"$p\" %d >/dev/null 2>&1 || true; ", saved_vol);
+    }
+
     snprintf(cmd, sizeof cmd,
-        "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
+        "dbus-send --system --print-reply --reply-timeout=1000 --dest=org.bluez "
         "/org/bluez/hci0/dev_%s org.bluez.Device1.DisconnectProfile "
         "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1; "
-        "sleep 0.4; "
-        "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.bluez "
+        "i=0; while [ \"$i\" -lt 8 ]; do "
+        "  bluealsa-cli list-pcms 2>/dev/null | grep -qiE 'dev_%s/(a2dpsnk|a2dp-sink)' || break; "
+        "  sleep 0.1; i=$((i+1)); "
+        "done; "
+        "dbus-send --system --print-reply --reply-timeout=3500 --dest=org.bluez "
         "/org/bluez/hci0/dev_%s org.bluez.Device1.ConnectProfile "
-        "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1; "
-        "sleep 2; "
-        "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
-        "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.Play >/dev/null 2>&1; "
-        "sleep 2; "
-        "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
-        "/org/bluez/hci0/dev_%s org.bluez.MediaControl1.Play >/dev/null 2>&1",
-        dbus_mac, dbus_mac, dbus_mac, dbus_mac);
-    if(!resume_play){
-        /* Keep the profile reconnect; do not start playback if the phone was paused. */
-        snprintf(cmd, sizeof cmd,
-            "dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez "
-            "/org/bluez/hci0/dev_%s org.bluez.Device1.DisconnectProfile "
-            "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1; "
-            "sleep 0.4; "
-            "dbus-send --system --print-reply --reply-timeout=1500 --dest=org.bluez "
-            "/org/bluez/hci0/dev_%s org.bluez.Device1.ConnectProfile "
-            "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1",
-            dbus_mac, dbus_mac);
+        "string:0000110a-0000-1000-8000-00805f9b34fb >/dev/null 2>&1 || "
+        "dbus-send --system --print-reply --reply-timeout=3500 --dest=org.bluez "
+        "/org/bluez/hci0/dev_%s org.bluez.Device1.Connect >/dev/null 2>&1; "
+        "k=0; while [ \"$k\" -lt 26 ]; do "
+        "  p=$(bluealsa-cli list-pcms 2>/dev/null | grep -iE 'dev_%s/(a2dpsnk|a2dp-sink)' | head -n 1); "
+        "  if [ -n \"$p\" ]; then "
+        "    %s"
+        "    echo OK; exit 0; "
+        "  fi; "
+        "  sleep 0.15; k=$((k+1)); "
+        "done",
+        req->dbus_mac, req->dbus_mac, req->dbus_mac, req->dbus_mac, req->dbus_mac, vol_cmd);
+
+    int n = rx_run_cap_ex(cmd, out, sizeof out, 14000, 0, NULL);
+    int ok = (n > 0 && strstr(out, "OK") != NULL);
+    if(ok){
+        poll(NULL, 0, 250);
+        if(req->resume_play){
+            rx_bt_usb_avrcp_sync(req->dbus_mac, req->player_path, "Play");
+            poll(NULL, 0, 600);
+            int card = rx_usb_card_index();
+            if(card >= 0 && !rx_usb_pcm_running(card)){
+                rx_bt_usb_avrcp_sync(req->dbus_mac, req->player_path, "Play");
+            }
+            rx_toast_async("USB DAC audio resumed");
+        } else {
+            rx_toast_async("USB DAC ready");
+        }
+        diskos_trace("bt_usb: reopened A2DP sink after DAC replug (play=%d)", req->resume_play);
+    } else {
+        diskos_trace("bt_usb: A2DP sink reopen failed after DAC replug");
+        rx_toast_async("USB DAC reconnect failed");
     }
-    rx_bg_system(cmd);
+
+    rx_u64_store(&s_bt_usb_recover_until, rx_now_ms() + 2500);
+    atomic_store(&s_bt_usb_recovering, 0);
+    rx_worker_poke();
+    free(req);
+    return NULL;
+}
+
+static void rx_bt_usb_reopen_a2dp(const char *dbus_mac, const char *player_path, int resume_play){
+    if(!dbus_mac || !dbus_mac[0]) return;
+    if(atomic_exchange(&s_bt_usb_recovering, 1) != 0) return;
+
+    rx_bt_usb_recover_req_t *req = calloc(1, sizeof(*req));
+    if(!req){
+        atomic_store(&s_bt_usb_recovering, 0);
+        return;
+    }
+    snprintf(req->dbus_mac, sizeof req->dbus_mac, "%s", dbus_mac);
+    if(player_path && player_path[0])
+        snprintf(req->player_path, sizeof req->player_path, "%s", player_path);
+    req->resume_play = resume_play;
+
+    uint64_t now = rx_now_ms();
+    rx_u64_store(&s_bt_usb_recover_until, now + 10000);
+    s_bt_usb_last_recover = now;
+    rx_toast_async("USB DAC connected - reconnecting audio...");
+
+    if(rx_spawn_worker(rx_bt_usb_recover_worker, req) != 0){
+        atomic_store(&s_bt_usb_recovering, 0);
+        rx_u64_store(&s_bt_usb_recover_until, 0);
+        free(req);
+        rx_toast_async("USB DAC reconnect failed");
+    }
 }
 
 static void rx_heal_ipc_async_cb(void *arg){
@@ -909,7 +1037,16 @@ static void *bt_rx_worker(void *arg){
             diskos_trace("bt_worker: ignored stale /usr/data/fiio/bt_state=1 (no live ACL/sink PCM)");
         }
 
+        int usb_meta_hold = ui_bt_rx_usb_out_enabled() &&
+                            (s_bt_usb_removed || s_bt_usb_play_at ||
+                             atomic_load(&s_bt_usb_recovering) ||
+                             now_ms < rx_u64_load(&s_bt_usb_recover_until));
+
         if(!conn.connected){
+            if(usb_meta_hold && was_connected){
+                rx_worker_sleep_ms(300);
+                continue;
+            }
             pcm_path[0] = 0;
             player_path[0] = 0;
             mac[0] = 0;
@@ -1166,6 +1303,26 @@ static void *bt_rx_worker(void *arg){
                 else
                     snprintf(codec_str, sizeof codec_str, "%s", cname);
             }
+            const char *vp = strstr(ba_slice, "Volume:");
+            if(vp){
+                vp += 7;
+                while(*vp == ' ' || *vp == '\t') vp++;
+                if(vp[0] == 'L' && vp[1] == ':'){
+                    vp += 2;
+                    while(*vp == ' ' || *vp == '\t') vp++;
+                }
+                char *endp = NULL;
+                long v = strtol(vp, &endp, 10);
+                if(endp != vp && v >= 0 && v <= 127){
+                    atomic_store(&s_bt_rx_last_ba_vol, (int)v);
+                    if(v > 0){
+                        int pct = ((int)v * 100 + 63) / 127;
+                        if(pct < 1) pct = 1;
+                        if(pct > 100) pct = 100;
+                        rx_save_init_vol_pct(pct);
+                    }
+                }
+            }
         }
         /* Fallback: if BlueALSA returned nothing, check /usr/data/bt_rx_codec */
         if(codec_str[0] == 0){
@@ -1222,7 +1379,7 @@ static void *bt_rx_worker(void *arg){
             snprintf(g_bt_state.title, sizeof g_bt_state.title, "%s", title);
             snprintf(g_bt_state.artist, sizeof g_bt_state.artist, "%s", artist);
             snprintf(g_bt_state.album, sizeof g_bt_state.album, "%s", album);
-        } else if(qrc >= 0 && !is_play && !was_playing){
+        } else if(qrc >= 0 && !is_play && !was_playing && !usb_meta_hold){
             if(g_bt_state.title[0] || g_bt_state.artist[0] || g_bt_state.album[0]){
                 track_changed = 1;
             }
@@ -1278,46 +1435,55 @@ static void *bt_rx_worker(void *arg){
         if(ui_bt_rx_usb_out_enabled()){
             int card = rx_usb_card_index();
             int present = (card >= 0);
+            int tip = atomic_exchange(&s_bt_usb_tip_evt, 0);
             uint64_t now2 = rx_now_ms();
-            if(present && !s_bt_usb_present){
+            if((!present && s_bt_usb_present) || (tip == 1 || tip == 3)){
+                if(!s_bt_usb_removed || tip == 1 || tip == 3){
+                    s_bt_usb_present = present ? 1 : 0;
+                    s_bt_usb_removed = 1;
+                    s_bt_usb_stall_since = 0;
+                    s_bt_usb_play_at = 0;
+                    diskos_trace("bt_usb: USB DAC removed (tip=%d present=%d)", tip, present);
+                    if(is_play && dbus_mac[0]){
+                        rx_bt_usb_avrcp(dbus_mac, player_path, "Pause");
+                        s_bt_usb_paused_by_unplug = 1;
+                        rx_toast_async("USB DAC disconnected - paused");
+                    } else {
+                        s_bt_usb_paused_by_unplug = 0;
+                        rx_toast_async("USB DAC disconnected");
+                    }
+                }
+            }
+            if((present && !s_bt_usb_present) || (present && (tip == 2 || tip == 3))){
                 s_bt_usb_present = 1;
-                diskos_trace("bt_usb: USB DAC attached (card%d)", card);
-                /* Schedule the A2DP profile reopen after the card has settled. */
-                if(s_bt_usb_removed && dbus_mac[0] && !s_bt_usb_play_at) s_bt_usb_play_at = now2 + 800;
                 s_bt_usb_stall_since = 0;
-            } else if(!present && s_bt_usb_present){
-                s_bt_usb_present = 0;
-                s_bt_usb_removed = 1;
-                s_bt_usb_stall_since = 0;
-                s_bt_usb_play_at = 0;
-                diskos_trace("bt_usb: USB DAC removed");
-                if(is_play && dbus_mac[0]){
-                    rx_bt_usb_avrcp(dbus_mac, "Pause");
-                    s_bt_usb_paused_by_unplug = 1;
-                } else {
-                    s_bt_usb_paused_by_unplug = 0;
+                diskos_trace("bt_usb: USB DAC attached (card%d tip=%d)", card, tip);
+                if(s_bt_usb_removed && dbus_mac[0] && !s_bt_usb_play_at && !atomic_load(&s_bt_usb_recovering)){
+                    s_bt_usb_play_at = now2 + 350;
+                } else if(!s_bt_usb_removed && tip == 2){
+                    rx_toast_async("USB DAC connected");
                 }
             }
             if(s_bt_usb_play_at && now2 >= s_bt_usb_play_at){
                 s_bt_usb_play_at = 0;
-                if(present && dbus_mac[0]){
+                if(present && dbus_mac[0] && !atomic_load(&s_bt_usb_recovering)){
                     int resume = s_bt_usb_paused_by_unplug;
                     s_bt_usb_removed = 0;
                     s_bt_usb_paused_by_unplug = 0;
-                    rx_bt_usb_reopen_a2dp(dbus_mac, resume);
-                    diskos_trace("bt_usb: reopened A2DP sink after DAC replug (play=%d)", resume);
+                    rx_bt_usb_reopen_a2dp(dbus_mac, player_path, resume);
                 }
             }
-            if(s_bt_usb_removed && present && dbus_mac[0] && !s_bt_usb_play_at){
-                s_bt_usb_play_at = now2 + 800;
+            if(s_bt_usb_removed && present && dbus_mac[0] && !s_bt_usb_play_at && !atomic_load(&s_bt_usb_recovering)){
+                s_bt_usb_play_at = now2 + 350;
             }
-            if(present && is_play && !rx_usb_pcm_running(card) && !s_bt_usb_play_at){
+            if(present && is_play && !rx_usb_pcm_running(card) && !s_bt_usb_play_at &&
+               !atomic_load(&s_bt_usb_recovering) && now2 >= rx_u64_load(&s_bt_usb_recover_until)){
                 if(s_bt_usb_stall_since == 0) s_bt_usb_stall_since = now2;
                 else if(now2 - s_bt_usb_stall_since > 2500 &&
                         (s_bt_usb_last_recover == 0 || now2 - s_bt_usb_last_recover > 6000) &&
                         dbus_mac[0]){
                     diskos_trace("bt_usb: DAC present but PCM idle while playing; restarting stream");
-                    rx_bt_usb_avrcp(dbus_mac, "Pause");
+                    rx_bt_usb_avrcp(dbus_mac, player_path, "Pause");
                     s_bt_usb_paused_by_unplug = 1;
                     s_bt_usb_play_at = now2 + 900;
                     s_bt_usb_stall_since = 0;
@@ -1333,9 +1499,12 @@ static void *bt_rx_worker(void *arg){
             s_bt_usb_play_at = 0;
             s_bt_usb_stall_since = 0;
             s_bt_usb_last_recover = 0;
+            atomic_store(&s_bt_usb_recovering, 0);
+            atomic_store(&s_bt_usb_tip_evt, 0);
+            rx_u64_store(&s_bt_usb_recover_until, 0);
         }
 
-        rx_worker_sleep_ms(1500);
+        rx_worker_sleep_ms((s_bt_usb_play_at != 0 || atomic_load(&s_bt_usb_recovering)) ? 200 : 1500);
     }
     free(pbuf);
     return NULL;
