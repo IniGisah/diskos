@@ -297,6 +297,9 @@ int  mdb_sysconfig_dsd_mode(void);            /* SYSCONFIG.DSD_MODE (0=None,1=Na
  * Q is retained verbatim; positions and frequencies must match the graphic layout. */
 typedef struct { int master, gains[10]; char q[10][5]; } mdb_peq_snapshot;
 int mdb_get_peq_snapshot(int slot, mdb_peq_snapshot *out);
+/* Display-only parametric PEQ curve for Custom EQ preview; 1=found, 0=absent/empty, -1=read failed. */
+typedef struct { double master; int freq_hz[10]; double gains[10]; int count; } mdb_peq_param_view;
+int mdb_get_peq_param_view(int slot, mdb_peq_param_view *out);
 int mdb_peq_selected(void);   /* fresh SYSCONFIG.EQ_TYPE; -1 unreadable */
 
 int  mdb_sysconfig_folder_jump(void);

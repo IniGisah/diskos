@@ -10,6 +10,7 @@
 #include "jsmn.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <limits.h>
 #include <strings.h>
@@ -3264,6 +3265,67 @@ static int peq_read_graphic(int style_preset, mdb_peq_snapshot *out){
 }
 int mdb_peq_is_graphic(int style_preset){ return peq_read_graphic(style_preset, NULL); }
 int mdb_get_peq_snapshot(int slot, mdb_peq_snapshot *out){ return peq_read_graphic(slot, out); }
+
+/* Display-only parametric PEQ reader for Custom EQ preview; 1=found, 0=absent/empty, -1=read failed. */
+int mdb_get_peq_param_view(int slot, mdb_peq_param_view *out){
+    if(out) memset(out, 0, sizeof *out);
+    if(!out) return -1;
+    sqlite3 *d = db(); if(!d) return -1;
+    sqlite3_stmt *st;
+    if(sqlite3_prepare_v2(d, "SELECT MASTER_GAIN, PARAMS_JSON FROM PEQ WHERE STYLE_PRESET=?;", -1, &st, NULL) != SQLITE_OK) return -1;
+    sqlite3_bind_int(st, 1, slot);
+    int rc = sqlite3_step(st);
+    if(rc == SQLITE_ROW){
+        double m = sqlite3_column_double(st, 0);
+        if(isfinite(m)) out->master = m;
+        const char *js = (const char*)sqlite3_column_text(st, 1);
+        int jlen = js ? sqlite3_column_bytes(st, 1) : 0;
+        if(js && jlen > 0){
+            jsmn_parser jp; jsmntok_t tok[256]; jsmn_init(&jp);
+            int nt = jsmn_parse(&jp, js, jlen, tok, (unsigned)(sizeof tok / sizeof tok[0]));
+            if(nt >= 1 && tok[0].type == JSMN_ARRAY){
+                int nb = tok[0].size < 10 ? tok[0].size : 10;
+                int ti = 1, parsed = 0;
+                for(int band = 0; band < nb && ti < nt; band++){
+                    if(tok[ti].type != JSMN_OBJECT) break;
+                    int nfields = tok[ti].size; ti++;
+                    int pos = band, freq = 0;
+                    double gain = 0.0;
+                    for(int f = 0; f < nfields && ti + 1 < nt; f++){
+                        const jsmntok_t *k = &tok[ti], *val = &tok[ti + 1];
+                        if(val->type == JSMN_OBJECT || val->type == JSMN_ARRAY) break;
+                        int vlen = val->end - val->start;
+                        char tmp[32];
+                        if(vlen > 0 && vlen < (int)sizeof tmp){
+                            memcpy(tmp, js + val->start, (size_t)vlen);
+                            tmp[vlen] = 0;
+                            if(peq_key_is(js, k, "position")){
+                                char *end = NULL; long pv = strtol(tmp, &end, 10);
+                                if(end != tmp && *end == 0 && pv >= 0 && pv < 10) pos = (int)pv;
+                            } else if(peq_key_is(js, k, "frequency")){
+                                char *end = NULL; long fv = strtol(tmp, &end, 10);
+                                if(end != tmp && fv > 0 && fv <= 20000) freq = (int)fv;
+                            } else if(peq_key_is(js, k, "gain")){
+                                char *end = NULL; double gv = strtod(tmp, &end);
+                                if(end != tmp && isfinite(gv)) gain = gv;
+                            }
+                        }
+                        ti += 2;
+                    }
+                    if(pos >= 0 && pos < 10){
+                        out->freq_hz[pos] = freq;
+                        out->gains[pos] = gain;
+                        parsed++;
+                    }
+                }
+                out->count = parsed;
+            }
+        }
+    }
+    sqlite3_finalize(st);
+    if(rc != SQLITE_ROW && rc != SQLITE_DONE) return -1;
+    return (rc == SQLITE_ROW && out->count > 0) ? 1 : 0;
+}
 
 int mdb_playlist_rename(long pid, const char *name){
     if(!name || strlen(name) >= MDB_STR) return 0;

@@ -170,6 +170,37 @@ static void test_squiglink_and_graphiceq(void){
     char nm[AUTOEQ_NAME_MAX];
     autoeq_display_name_from_filename("/tmp/sdcard/EQ/Moondrop_Chu_2_GraphicEQ.txt", nm, sizeof nm);
     assert(strcmp(nm, "Moondrop_Chu_2") == 0);
+
+    /* 4. Exact user squig.link export: 7 ON PK bands + 3 OFF PK bands with Fc 0 / Q 0.000 and CRLF */
+    const char *user_squig =
+        "Preamp: -6.8 dB\r\n"
+        "Filter 1: ON PK Fc 95 Hz Gain 2.6 dB Q 0.500\r\n"
+        "Filter 2: ON PK Fc 800 Hz Gain -0.5 dB Q 1.000\r\n"
+        "Filter 3: ON PK Fc 2000 Hz Gain 1.3 dB Q 2.000\r\n"
+        "Filter 4: ON PK Fc 4300 Hz Gain 5.1 dB Q 2.000\r\n"
+        "Filter 5: ON PK Fc 4700 Hz Gain -3.1 dB Q 0.700\r\n"
+        "Filter 6: ON PK Fc 5900 Hz Gain -5.1 dB Q 1.700\r\n"
+        "Filter 7: ON PK Fc 9600 Hz Gain 8.6 dB Q 2.000\r\n"
+        "Filter 8: OFF PK Fc 0 Hz Gain 0.0 dB Q 0.000\r\n"
+        "Filter 9: OFF PK Fc 0 Hz Gain 0.0 dB Q 0.000\r\n"
+        "Filter 10: OFF PK Fc 0 Hz Gain 0.0 dB Q 0.000\r\n";
+    assert(autoeq_parse(user_squig, 0, &p) == 0);
+    assert(fabs(p.preamp_db - (-6.8)) < 1e-6);
+    assert(p.count == 7 && p.shelf_count == 0);
+    assert(p.bands[0].freq_hz == 95 && fabs(p.bands[0].gain_db - 2.6) < 1e-6 && fabs(p.bands[0].q - 0.5) < 1e-6);
+    assert(p.bands[6].freq_hz == 9600 && fabs(p.bands[6].gain_db - 8.6) < 1e-6 && fabs(p.bands[6].q - 2.0) < 1e-6);
+
+    char frame[200];
+    for(int i = 0; i < p.count; i++){
+        assert(autoeq_format_band_frame(i, &p.bands[i], frame, sizeof frame) == 0);
+        assert(strncmp(frame, "0678", 4) == 0);
+        unsigned len = 0;
+        assert(sscanf(frame + 4, "%4x", &len) == 1);
+        assert(len == strlen(frame));
+    }
+    char mframe[20];
+    assert(autoeq_format_master_frame(p.preamp_db, mframe, sizeof mframe) == 0);
+    assert(strcmp(mframe, "0630000CFFBC") == 0);
 }
 
 int main(void){
