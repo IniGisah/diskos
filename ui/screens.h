@@ -210,6 +210,8 @@ int  bt_toggle(void);          /* Quick Settings tile short-press: flip BT + per
 int bt_radio_cached(void);     /* UI-published radio observation */
 int bt_radio_probe(void);      /* native rfkill; UI-published intent fallback, worker-safe */
 int  bt_radio_on(void);        /* cheap actual BT-enabled state (rfkill), for the status icon + QS tile */
+int  bt_is_connected(void);    /* UI-thread non-blocking: 1 if BT TX or RX peer is connected */
+int  bt_connected_name(char *out, size_t cap); /* UI-thread non-blocking: fills connected BT device name; returns 1 if connected */
 void bt_power_set(int on);    /* the one power path: the page switch and the Settings row */
 int  bt_power_pending(void);   /* a start from bt_power_set is still waiting for the adapter */
 int  bt_control_on(void);      /* what the power switches show: saved intent OR live radio */

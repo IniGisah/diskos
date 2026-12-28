@@ -71,7 +71,7 @@ static lv_obj_t *cover_note;
 static lv_obj_t *spindle;       /* vinyl-style centre label (hidden in Cover mode) */
 /* Bluetooth Receiving View on SCR_NOWPLAYING */
 static void bt_view_tick(void);
-static lv_obj_t *g_bt_view, *g_bt_arc, *g_bt_disc, *g_bt_tag, *g_bt_tag_lbl;
+static lv_obj_t *g_bt_view, *g_bt_arc, *g_bt_disc, *g_bt_tag, *g_bt_tag_lbl, *g_bt_icon_dot;
 static lv_obj_t *g_bt_title, *g_bt_sub, *g_bt_codec_badge, *g_bt_codec_lbl;
 static lv_obj_t *g_bt_ctrl_row, *g_bt_btn_devices, *g_bt_lbl_devices;
 static lv_obj_t *g_bt_btn_prev, *g_bt_btn_pp, *g_bt_btn_next, *g_bt_lbl_pp;
@@ -3696,6 +3696,20 @@ static void bt_view_create(lv_obj_t *root){
     lv_obj_set_style_text_font(bt_icon, TF(UI_16), 0);
     lv_obj_clear_flag(bt_icon, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
+    g_bt_icon_dot = lv_obj_create(g_bt_view);
+    lv_obj_remove_style_all(g_bt_icon_dot);
+    lv_obj_clear_flag(g_bt_icon_dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(g_bt_icon_dot, 7, 7);
+    lv_obj_set_style_radius(g_bt_icon_dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(g_bt_icon_dot, TC(STATUS_SUCCESS), 0);
+    lv_obj_set_style_bg_opa(g_bt_icon_dot, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(g_bt_icon_dot, 1, 0);
+    lv_obj_set_style_border_color(g_bt_icon_dot, TC(CANVAS), 0);
+    lv_obj_set_style_border_opa(g_bt_icon_dot, LV_OPA_COVER, 0);
+    lv_obj_align_to(g_bt_icon_dot, bt_icon, LV_ALIGN_TOP_RIGHT, 4, -2);
+    lv_obj_add_flag(g_bt_icon_dot, LV_OBJ_FLAG_HIDDEN);
+    kit_keep(g_bt_icon_dot);
+
     /* 4. Track Title */
     g_bt_title = lv_label_create(g_bt_view);
     lv_obj_set_width(g_bt_title, 260);
@@ -3907,6 +3921,7 @@ static void bt_view_tick(void){
     if(g_bt_lbl_devices) lv_obj_set_style_text_color(g_bt_lbl_devices, acc, 0);
 
     /* Update controls & idle button visibility */
+    receiver_show(g_bt_icon_dot, st.connected);
     int busy_hide_devs = (st.action == BT_RX_ACT_CONNECTING || st.action == BT_RX_ACT_CODEC_SWITCH);
     if(g_bt_ctrl_row && g_bt_btn_devices){
         if(st.connected){
@@ -4038,6 +4053,7 @@ static void bt_view_tick(void){
     const char *hartist = (st.connected && st.artist[0]) ? st.artist : (st.connected ? st.dev_name : "Ready to Connect");
     if(st.connected != s_bt_last_connected || st.is_playing != s_bt_last_playing ||
        strcmp(s_bt_last_title, htitle) != 0 || strcmp(s_bt_last_artist, hartist) != 0){
+        int conn_changed = (st.connected != s_bt_last_connected);
         s_bt_last_connected = st.connected;
         s_bt_last_playing = st.is_playing;
         snprintf(s_bt_last_title, sizeof s_bt_last_title, "%s", htitle);
@@ -4045,6 +4061,7 @@ static void bt_view_tick(void){
         diskos_trace("bt_view_tick: state_changed conn=%d play=%d title='%s' artist='%s'",
                      st.connected, st.is_playing, htitle, hartist);
         home_set_receiver(htitle, hartist, acc, st.is_playing);
+        if(conn_changed) ui_status_refresh();
         quicksettings_refresh(st.is_playing);
     }
 }

@@ -27,7 +27,13 @@ static int g_art_on = 1;         /* 0: the theme's Home shows no album art in th
 static lv_obj_t *g_clock_sub;
 static lv_obj_t *g_home_bg;      /* full-screen blurred album backdrop (matches Now Playing) */
 static lv_obj_t *g_home_scrim;   /* dark overlay over the backdrop so text stays readable */
-static lv_obj_t *g_status;       /* top status row: wifi / bt / battery */
+static lv_obj_t *g_status;       /* top status row container: jack / wifi / bt / battery */
+static lv_obj_t *g_st_jack;      /* optional jack badge ("3.5" / "4.4") */
+static lv_obj_t *g_st_wifi, *g_st_wifi_ic, *g_st_wifi_dot;
+static lv_obj_t *g_st_bt, *g_st_bt_ic, *g_st_bt_dot;
+static lv_obj_t *g_st_batt;
+static int s_st_batt = -2, s_st_chg = -1, s_st_wifi = -1, s_st_bt = -1;
+static char s_st_jack[16] = "\x01";
 static lv_obj_t *g_weather;      /* weather line under the date */
 static lv_obj_t *g_status_arc;
 static lv_obj_t *g_np_capsule;
@@ -296,36 +302,95 @@ void home_set_weather(const char *text)
     lv_label_set_text(g_weather, t);
 }
 
-/* Update the top status row. batt 0-100, charging/wifi/bt are booleans; jack is "3.5", "4.4", or "". */
+static void st_set_radio_icon(lv_obj_t *box, lv_obj_t *ic, lv_obj_t *dot, int state){
+    if (!box || !ic || !dot) return;
+    if (state <= 0) {
+        lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_HIDDEN);
+    if (state >= 2) {
+        lv_obj_remove_flag(dot, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_set_style_text_color(ic, TC(TEXT_PRIMARY), 0);
+    } else {
+        lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_remove_local_style_prop(ic, LV_STYLE_TEXT_COLOR, 0);
+    }
+}
+
+static lv_obj_t *st_make_radio_icon(lv_obj_t *parent, const char *sym, lv_obj_t **out_ic, lv_obj_t **out_dot){
+    lv_obj_t *box = lv_obj_create(parent);
+    lv_obj_remove_style_all(box);
+    lv_obj_set_size(box, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_right(box, 5, 0);
+    lv_obj_set_style_pad_top(box, 1, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
+    kit_keep(box);
+
+    lv_obj_t *ic = lv_label_create(box);
+    lv_label_set_text(ic, sym);
+    lv_obj_clear_flag(ic, LV_OBJ_FLAG_CLICKABLE);
+    kit_keep(ic);
+
+    lv_obj_t *dot = lv_obj_create(box);
+    lv_obj_remove_style_all(dot);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(dot, 5, 5);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, TC(STATUS_SUCCESS), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    lv_obj_align(dot, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+    kit_keep(dot);
+
+    *out_ic = ic;
+    *out_dot = dot;
+    return box;
+}
+
+/* Update the top status row. batt 0-100, charging is boolean; wifi/bt: 0=off, 1=on, 2=connected; jack is "3.5", "4.4", or "". */
 void home_set_status(int batt, int charging, int wifi, int bt, const char *jack)
 {
-    if (!g_status) return;
-    char buf[80];
-    size_t off = 0;
+    if (!g_status || !g_st_batt) return;
+    const char *j = jack ? jack : "";
+    if (batt == s_st_batt && charging == s_st_chg && wifi == s_st_wifi && bt == s_st_bt && !strcmp(j, s_st_jack))
+        return;
+    s_st_batt = batt;
+    s_st_chg = charging;
+    s_st_wifi = wifi;
+    s_st_bt = bt;
+    snprintf(s_st_jack, sizeof s_st_jack, "%s", j);
+
+    if (j[0]) {
+        ui_label_set_changed(g_st_jack, j);
+        lv_obj_remove_flag(g_st_jack, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_st_jack, LV_OBJ_FLAG_HIDDEN);
+    }
+
+    st_set_radio_icon(g_st_wifi, g_st_wifi_ic, g_st_wifi_dot, wifi);
+    st_set_radio_icon(g_st_bt, g_st_bt_ic, g_st_bt_dot, bt);
+
+    int vis = (j[0] ? 1 : 0) + (wifi > 0 ? 1 : 0) + (bt > 0 ? 1 : 0) + (batt >= 0 ? 1 : 0);
+    lv_obj_set_style_pad_column(g_status, vis >= 4 ? 6 : 8, 0);
+
+    char buf[32];
     buf[0] = 0;
-    const char *sep = (wifi && bt && jack && jack[0]) ? " " : "  ";
-    if (jack && jack[0]) {
-        int n = snprintf(buf + off, sizeof(buf) - off, "%s%s", jack, sep);
-        if (n > 0 && (size_t)n < sizeof(buf) - off) off += (size_t)n;
-    }
-    if (wifi) {
-        int n = snprintf(buf + off, sizeof(buf) - off, LV_SYMBOL_WIFI "%s", sep);
-        if (n > 0 && (size_t)n < sizeof(buf) - off) off += (size_t)n;
-    }
-    if (bt) {
-        int n = snprintf(buf + off, sizeof(buf) - off, LV_SYMBOL_BLUETOOTH "%s", sep);
-        if (n > 0 && (size_t)n < sizeof(buf) - off) off += (size_t)n;
-    }
     const char *bs = batt >= 90 ? LV_SYMBOL_BATTERY_FULL :
                      batt >= 65 ? LV_SYMBOL_BATTERY_3 :
                      batt >= 40 ? LV_SYMBOL_BATTERY_2 :
                      batt >= 15 ? LV_SYMBOL_BATTERY_1 : LV_SYMBOL_BATTERY_EMPTY;
     /* while charging show just the bolt + % (the % gives the level); a bolt jammed against the
      * battery glyph looked mashed. Not charging -> the battery-level glyph. */
-    if (batt >= 0 && off < sizeof(buf)) {
-        snprintf(buf + off, sizeof(buf) - off, "%s %d%%", charging ? LV_SYMBOL_CHARGE : bs, batt);
+    if (batt >= 0) {
+        snprintf(buf, sizeof(buf), "%s %d%%", charging ? LV_SYMBOL_CHARGE : bs, batt);
+        ui_label_set_changed(g_st_batt, buf);
+        lv_obj_remove_flag(g_st_batt, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(g_st_batt, LV_OBJ_FLAG_HIDDEN);
     }
-    ui_label_set_changed(g_status, buf);
 }
 
 /* Fit the now-playing text in its box, whatever the theme did to the box or the fonts: the title + artist pair is
@@ -527,10 +592,37 @@ void home_create(lv_obj_t *root)
 
     g_status_arc = NULL;   /* decorative status arc removed (read as a stray progress line) */
 
-    /* Top status row: wifi / bt / battery (populated by main.c poll). */
-    g_status = make_label(root, "", TF(UI_14), TC(TEXT_SECONDARY));
+    /* Top status row: jack / wifi / bt / battery (populated by main.c poll).
+     * Transparent flex-row container so theme_kits.c set_pos/text_color still work via inheritance. */
+    s_st_batt = -2; s_st_chg = -1; s_st_wifi = -1; s_st_bt = -1;
+    s_st_jack[0] = '\x01'; s_st_jack[1] = 0;
+    g_status = lv_obj_create(root);
+    lv_obj_remove_style_all(g_status);
     lv_obj_set_pos(g_status, 0, 18);
-    lv_obj_set_width(g_status, 360);
+    lv_obj_set_size(g_status, 360, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(g_status, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_text_font(g_status, TF(UI_14), 0);
+    lv_obj_set_style_text_color(g_status, TC(TEXT_SECONDARY), 0);
+    lv_obj_set_flex_flow(g_status, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(g_status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(g_status, 8, 0);
+    lv_obj_clear_flag(g_status, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    kit_keep(g_status);
+
+    g_st_jack = lv_label_create(g_status);
+    lv_label_set_text(g_st_jack, "");
+    lv_obj_clear_flag(g_st_jack, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_st_jack, LV_OBJ_FLAG_HIDDEN);
+    kit_keep(g_st_jack);
+
+    g_st_wifi = st_make_radio_icon(g_status, LV_SYMBOL_WIFI, &g_st_wifi_ic, &g_st_wifi_dot);
+    g_st_bt   = st_make_radio_icon(g_status, LV_SYMBOL_BLUETOOTH, &g_st_bt_ic, &g_st_bt_dot);
+
+    g_st_batt = lv_label_create(g_status);
+    lv_label_set_text(g_st_batt, "");
+    lv_obj_clear_flag(g_st_batt, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_st_batt, LV_OBJ_FLAG_HIDDEN);
+    kit_keep(g_st_batt);
 
     g_clock = make_label(root, "--:--", TF(CLOCK),
                          TC(TEXT_PRIMARY));

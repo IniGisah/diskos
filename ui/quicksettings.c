@@ -6,6 +6,7 @@
 #include "screens.h"
 #include "ipc.h"
 #include "config.h"
+#include "wifi.h"
 #include "modelock.h"
 #include "i18n.h"
 #include "playback.h"   /* playback_display_state: the Cast view */
@@ -58,7 +59,7 @@ static const qtile_t QTILES[QT_COUNT] = {
     [QT_EQ]        = { "qs_t_eq",        "EQ",         WI_EQ,               THEME_FONT_ICON_20,         1, 1 },
     [QT_SEARCH]    = { "qs_t_search",    "Search",     WI_SEARCH,           THEME_FONT_ICON_20,         1, 0 },
     [QT_RESCAN]    = { "qs_t_rescan",    "Rescan",     LV_SYMBOL_REFRESH,   THEME_FONT_UI_20, 1, 0 },
-    [QT_MODE]      = { "qs_t_mode",      "Source",     LV_SYMBOL_AUDIO,     THEME_FONT_UI_20, 1, 0 },
+    [QT_MODE]      = { "qs_t_mode",      "Mode",       LV_SYMBOL_AUDIO,     THEME_FONT_UI_20, 1, 0 },
     [QT_SCREENOFF] = { "qs_t_screenoff", "Screen off", LV_SYMBOL_EYE_CLOSE, THEME_FONT_UI_20, 0, 0 },
     /* opt-in audio/playback tiles (default off; enable in Settings > Controls > Quick Settings) */
     [QT_SHUFFLE]   = { "qs_t_shuffle",   "Shuffle",    LV_SYMBOL_SHUFFLE,   THEME_FONT_UI_20, 0, 1 },
@@ -89,6 +90,11 @@ static lv_obj_t *g_prev_glyph, *g_next_glyph;
 static lv_obj_t *g_pp_glyph;                 /* transport play/pause glyph (NULL when transport is off) */
 static lv_obj_t *g_tile_dot[QT_COUNT];       /* the circle per shown tile, recoloured on refresh */
 static lv_obj_t *g_tile_lbl[QT_COUNT];       /* its caption (the ring style colours it too) */
+static lv_obj_t *g_tile_conn[QT_COUNT];      /* green connected indicator dot on Wi-Fi/BT tiles */
+static lv_obj_t *g_qs_conn_bar;              /* bottom connected info container */
+static lv_obj_t *g_qs_wifi_chip, *g_qs_wifi_lbl;
+static lv_obj_t *g_qs_bt_chip, *g_qs_bt_lbl;
+static int g_qs_conn_bar_w = 240;
 static lv_obj_t *dim_tile, *dim_cap;         /* the Favourite tile (circle, caption) currently dimmed while casting (cleared when the tiles are rebuilt) */
 
 static int s_qs_batt = -1;
@@ -311,6 +317,23 @@ static void build_tile(lv_obj_t *root, int id, int x, int y){
     lv_obj_set_style_text_color(g, qtile_is_on(id) ? TC(ON_ACCENT) : TC(TEXT_PRIMARY), 0);
     lv_obj_center(g);
 
+    if(id == QT_WIFI || id == QT_BT){
+        lv_obj_t *dot = lv_obj_create(c);
+        lv_obj_remove_style_all(dot);
+        lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_size(dot, 8, 8);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_bg_color(dot, TC(STATUS_SUCCESS), 0);
+        lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_width(dot, 1, 0);
+        lv_obj_set_style_border_color(dot, TC(CANVAS), 0);
+        lv_obj_set_style_border_opa(dot, LV_OPA_COVER, 0);
+        lv_obj_align(dot, LV_ALIGN_TOP_RIGHT, -3, 3);
+        lv_obj_add_flag(dot, LV_OBJ_FLAG_HIDDEN);
+        kit_keep(dot);
+        g_tile_conn[id] = dot;
+    }
+
     lv_obj_t *lb = lv_label_create(root);
     lv_obj_clear_flag(lb, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(lb, tr(t->cap));
@@ -330,31 +353,35 @@ static void build_tile(lv_obj_t *root, int id, int x, int y){
     if(theme_kit()->qs_tile) tile_recolor(id, qtile_is_on(id));
 }
 
-/* ---- Beam tile caption + live state (Cast 21) -------------------------------------------------------
- * The caption is "Beam", or the receiver's name while a session plays. The drawer follows the session while it is open: a timer exists only
- * while the drawer is shown on a lit screen (the nphub_poll_sync pattern: started by a build or a refresh, deleted by its own next tick once
- * the drawer is left or the screen is dark; the wake refresh starts it again), and it touches the tile only when the session changed. */
+/* ---- Dynamic tile captions (Beam, Wi-Fi, Bluetooth) + live state -----------------------------------
+ * The caption is the default label, or the connected peer/SSID/receiver name while active. Timers exist only
+ * while the drawer is shown on a lit screen (deleted by their own next tick once left or dark). */
 int ui_screen_backlight_on(void);
 static lv_timer_t *g_beam_tm;
-static char g_beam_raw[100];   /* the caption text last set, before any theme case change or shortening */
+static lv_timer_t *g_conn_tm;
+static char g_beam_raw[100], g_wifi_raw[100], g_bt_raw[100];
 static int  g_beam_on = -1, g_beam_maxw;
-static const lv_font_t *g_beam_font;
-/* Repaints the tile when the session, the caption font or the room for the caption changed. A long name is shortened here with "..." to fit its
- * column (not by the label's own dot mode: that rewrites the label text, and the theme tile styles lower- or upper-case what the label holds). */
-static int beam_sync(void){
-    lv_obj_t *lb = g_tile_lbl[QT_BEAM];
+static int  g_wifi_on = -1, g_wifi_maxw;
+static int  g_bt_on = -1,   g_bt_maxw;
+static const lv_font_t *g_beam_font, *g_wifi_font, *g_bt_font;
+
+static int qs_sync_tile_caption(int id, const char *want, int on,
+                                char *cache_raw, size_t cache_cap,
+                                int *cache_on, int *cache_maxw,
+                                const lv_font_t **cache_font){
+    lv_obj_t *lb = g_tile_lbl[id];
     if(!lb) return 0;
-    int on = beam_active() ? 1 : 0;
-    const char *want = on ? ui_cast_device() : tr("Beam");
     lv_obj_t *par = lv_obj_get_parent(lb);
     if(par != g_qs_root) lv_obj_update_layout(par);   /* a checklist row (Terminal) is sized by its theme: its own width, less the box that leads it */
-    int maxw = par == g_qs_root ? 96 : lv_obj_get_width(par) - 64;   /* 84 px column pitch, a name gets 96 */
-    if(on == g_beam_on && maxw == g_beam_maxw && lv_obj_get_style_text_font(lb, 0) == g_beam_font && !strcmp(want, g_beam_raw)) return 0;
-    g_beam_on = on; g_beam_maxw = maxw; snprintf(g_beam_raw, sizeof g_beam_raw, "%s", want);
+    int maxw = par == g_qs_root ? 80 : lv_obj_get_width(par) - 82;   /* 84 px column pitch; keep outer captions clear */
+    if(id == QT_BEAM && par == g_qs_root) maxw = 96;
+    if(maxw < 36) maxw = 36;
+    if(on == *cache_on && maxw == *cache_maxw && lv_obj_get_style_text_font(lb, 0) == *cache_font && !strcmp(want, cache_raw)) return 0;
+    *cache_on = on; *cache_maxw = maxw; snprintf(cache_raw, cache_cap, "%s", want);
     char up[100];
-    lv_label_set_text(lb, theme_trait(THEME_TRAIT_QS_RING) ? theme_upper(up, sizeof up, g_beam_raw) : g_beam_raw);
-    tile_recolor(QT_BEAM, on);                            /* the theme's own caption pass first (case, font) ... */
-    const lv_font_t *fn = lv_obj_get_style_text_font(lb, 0); g_beam_font = fn;
+    lv_label_set_text(lb, theme_trait(THEME_TRAIT_QS_RING) ? theme_upper(up, sizeof up, cache_raw) : cache_raw);
+    tile_recolor(id, on);                                 /* the theme's own caption pass first (case, font) ... */
+    const lv_font_t *fn = lv_obj_get_style_text_font(lb, 0); *cache_font = fn;
     char buf[100]; snprintf(buf, sizeof buf, "%s", lv_label_get_text(lb));
     int ls = lv_obj_get_style_text_letter_space(lb, 0); lv_point_t sz;
     lv_text_get_size(&sz, buf, fn, ls, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -366,6 +393,54 @@ static int beam_sync(void){
     }
     return 1;
 }
+static int beam_sync(void){
+    if(!g_tile_lbl[QT_BEAM]) return 0;
+    int on = beam_active() ? 1 : 0;
+    const char *want = on ? ui_cast_device() : tr("Beam");
+    return qs_sync_tile_caption(QT_BEAM, want, on, g_beam_raw, sizeof g_beam_raw, &g_beam_on, &g_beam_maxw, &g_beam_font);
+}
+static void qs_obj_show(lv_obj_t *o, int on){
+    if(!o) return;
+    int hid = lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) ? 1 : 0;
+    if(on && hid) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else if(!on && !hid) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+static void qs_conn_sync(void){
+    int wconn = wifi_connectivity() == 1;
+    const char *wss = wconn ? wifi_connected_ssid() : "";
+    char bname[64];
+    int bconn = bt_connected_name(bname, sizeof bname);
+
+    qs_obj_show(g_tile_conn[QT_WIFI], wconn);
+    qs_obj_show(g_tile_conn[QT_BT], bconn);
+
+    if(g_tile_lbl[QT_WIFI]){
+        const char *want = (wconn && wss[0]) ? wss : tr("Wi-Fi");
+        qs_sync_tile_caption(QT_WIFI, want, qtile_is_on(QT_WIFI), g_wifi_raw, sizeof g_wifi_raw, &g_wifi_on, &g_wifi_maxw, &g_wifi_font);
+    }
+    if(g_tile_lbl[QT_BT]){
+        const char *want = (bconn && bname[0]) ? bname : tr("Bluetooth");
+        qs_sync_tile_caption(QT_BT, want, qtile_is_on(QT_BT), g_bt_raw, sizeof g_bt_raw, &g_bt_on, &g_bt_maxw, &g_bt_font);
+    }
+
+    if(!g_qs_conn_bar) return;
+    qs_obj_show(g_qs_conn_bar, wconn || bconn);
+    qs_obj_show(g_qs_wifi_chip, wconn);
+    qs_obj_show(g_qs_bt_chip, bconn);
+
+    int maxw = (wconn && bconn) ? (g_qs_conn_bar_w - 6) / 2 - 34 : g_qs_conn_bar_w - 34;
+    if(maxw < 36) maxw = 36;
+    if(wconn && g_qs_wifi_lbl){
+        const char *wt = wss[0] ? wss : tr("Connected");
+        if(strcmp(lv_label_get_text(g_qs_wifi_lbl), wt) != 0) lv_label_set_text(g_qs_wifi_lbl, wt);
+        lv_obj_set_style_max_width(g_qs_wifi_lbl, maxw, 0);
+    }
+    if(bconn && g_qs_bt_lbl){
+        const char *bt = bname[0] ? bname : tr("Connected");
+        if(strcmp(lv_label_get_text(g_qs_bt_lbl), bt) != 0) lv_label_set_text(g_qs_bt_lbl, bt);
+        lv_obj_set_style_max_width(g_qs_bt_lbl, maxw, 0);
+    }
+}
 static void beam_tm_cb(lv_timer_t *t){
     if(screen_current() != SCR_QUICK || !g_tile_dot[QT_BEAM] || !ui_screen_backlight_on()){ lv_timer_delete(t); g_beam_tm = NULL; return; }
     beam_sync();
@@ -374,6 +449,19 @@ static void beam_poll_sync(void){
     int want = g_tile_dot[QT_BEAM] && screen_current() == SCR_QUICK && ui_screen_backlight_on();
     if(want && !g_beam_tm) g_beam_tm = lv_timer_create(beam_tm_cb, 250, NULL);
     else if(!want && g_beam_tm){ lv_timer_delete(g_beam_tm); g_beam_tm = NULL; }
+}
+static void conn_tm_cb(lv_timer_t *t){
+    if(screen_current() != SCR_QUICK || !ui_screen_backlight_on() ||
+       (!g_tile_dot[QT_WIFI] && !g_tile_dot[QT_BT] && !g_qs_conn_bar)){
+        lv_timer_delete(t); g_conn_tm = NULL; return;
+    }
+    qs_conn_sync();
+}
+static void conn_poll_sync(void){
+    int want = (g_tile_dot[QT_WIFI] || g_tile_dot[QT_BT] || g_qs_conn_bar) &&
+               screen_current() == SCR_QUICK && ui_screen_backlight_on();
+    if(want && !g_conn_tm) g_conn_tm = lv_timer_create(conn_tm_cb, 500, NULL);
+    else if(!want && g_conn_tm){ lv_timer_delete(g_conn_tm); g_conn_tm = NULL; }
 }
 #ifdef DISKOS_HOST
 int qs_host_beam_timer_live(void){ return g_beam_tm != NULL; }   /* host probe */
@@ -556,6 +644,86 @@ static void build_status(lv_obj_t *root, int y){
     quicksettings_set_status(s_qs_batt, s_qs_charging);
 }
 
+/* ---- connected info bar (Wi-Fi SSID / BT device name) ---------------------------------------- */
+static void qs_conn_wifi_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if(modelock_is_active()){ ui_toast("Exit current mode first"); return; }
+    wifi_open();
+}
+static void qs_conn_bt_cb(lv_event_t *e){
+    if(lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+    if(ui_get_source_mode() == 2){ bt_show_paired_devices_dialog(); return; }
+    if(modelock_is_active()){ ui_toast("Exit current mode first"); return; }
+    bt_open();
+}
+static lv_obj_t *make_conn_chip(lv_obj_t *parent, const char *sym, lv_event_cb_t cb,
+                                const char *action, lv_obj_t **out_lbl){
+    lv_obj_t *chip = lv_button_create(parent);
+    lv_obj_remove_style_all(chip);
+    lv_obj_set_size(chip, LV_SIZE_CONTENT, 22);
+    lv_obj_set_style_radius(chip, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(chip, 8, 0);
+    lv_obj_set_style_pad_column(chip, 4, 0);
+    lv_obj_set_style_bg_color(chip, TC(CONNECTED_SURFACE), 0);
+    lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
+    lv_obj_set_style_bg_color(chip, TC(SURFACE_PRESSED), LV_STATE_PRESSED);
+    lv_obj_set_flex_flow(chip, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(chip, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(chip, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(chip, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_ext_click_area(chip, 4);
+    kit_keep(chip);
+    ui_on(chip, cb, LV_EVENT_CLICKED, NULL, action, UI_CORE);
+
+    lv_obj_t *dot = lv_obj_create(chip);
+    lv_obj_remove_style_all(dot);
+    lv_obj_clear_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(dot, 5, 5);
+    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dot, TC(STATUS_SUCCESS), 0);
+    lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
+    kit_keep(dot);
+
+    lv_obj_t *ic = lv_label_create(chip);
+    lv_obj_clear_flag(ic, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(ic, sym);
+    lv_obj_set_style_text_font(ic, TF(UI_12), 0);
+    lv_obj_set_style_text_color(ic, TC(STATUS_INFO), 0);
+    kit_keep(ic);
+
+    lv_obj_t *lb = lv_label_create(chip);
+    lv_obj_clear_flag(lb, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_long_mode(lb, LV_LABEL_LONG_DOT);
+    lv_label_set_text(lb, "");
+    lv_obj_set_style_text_font(lb, TF(UI_12), 0);
+    lv_obj_set_style_text_color(lb, TC(TEXT_PRIMARY), 0);
+    kit_keep(lb);
+
+    *out_lbl = lb;
+    return chip;
+}
+static void build_conn_bar(lv_obj_t *root, int y){
+    int bar_w = ui_round_width(y + 11, 16);
+    if(bar_w > 250) bar_w = 250;
+    if(bar_w < 140) bar_w = 140;
+    g_qs_conn_bar_w = bar_w;
+
+    g_qs_conn_bar = lv_obj_create(root);
+    lv_obj_remove_style_all(g_qs_conn_bar);
+    lv_obj_set_size(g_qs_conn_bar, bar_w, 24);
+    lv_obj_align(g_qs_conn_bar, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_set_style_bg_opa(g_qs_conn_bar, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_pad_column(g_qs_conn_bar, 6, 0);
+    lv_obj_set_flex_flow(g_qs_conn_bar, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(g_qs_conn_bar, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_clear_flag(g_qs_conn_bar, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(g_qs_conn_bar, LV_OBJ_FLAG_HIDDEN);
+    kit_keep(g_qs_conn_bar);
+
+    g_qs_wifi_chip = make_conn_chip(g_qs_conn_bar, LV_SYMBOL_WIFI, qs_conn_wifi_cb, "qs.conn.wifi", &g_qs_wifi_lbl);
+    g_qs_bt_chip   = make_conn_chip(g_qs_conn_bar, LV_SYMBOL_BLUETOOTH, qs_conn_bt_cb, "qs.conn.bt", &g_qs_bt_lbl);
+}
+
 /* ---- build / refresh --------------------------------------------------------------------------- */
 void quicksettings_create(lv_obj_t *root){
     g_qs_root = root;
@@ -568,9 +736,12 @@ void quicksettings_build(void){
     lv_obj_clean(g_qs_root);
     g_qs_hdr = NULL; g_qs_clock = NULL; g_qs_date = NULL; g_qs_batt = NULL;
     g_bright = NULL; g_pp_glyph = NULL; g_prev_glyph = NULL; g_next_glyph = NULL;
-    for(int i=0;i<QT_COUNT;i++){ g_tile_dot[i] = NULL; g_tile_lbl[i] = NULL; }
+    for(int i=0;i<QT_COUNT;i++){ g_tile_dot[i] = NULL; g_tile_lbl[i] = NULL; g_tile_conn[i] = NULL; }
+    g_qs_conn_bar = NULL; g_qs_wifi_chip = NULL; g_qs_wifi_lbl = NULL; g_qs_bt_chip = NULL; g_qs_bt_lbl = NULL;
     dim_tile = dim_cap = NULL;
     g_beam_raw[0] = 0; g_beam_on = -1;
+    g_wifi_raw[0] = 0; g_wifi_on = -1;
+    g_bt_raw[0] = 0;   g_bt_on = -1;
 
     /* ensure fresh clock & date */
     qs_update_time_now();
@@ -609,10 +780,13 @@ void quicksettings_build(void){
         }
         y += 74 + gap;
     }
+    int y_bar = y - gap + 6;
+    if(y_bar > 316) y_bar = 316;
+    build_conn_bar(g_qs_root, y_bar);
     if(theme_kit()->quicksettings){                   /* the active theme lays the drawer out its own way */
         qs_parts_t q = { g_qs_root, grab, g_bright, g_prev_glyph ? lv_obj_get_parent(g_prev_glyph) : NULL,
                          g_pp_glyph ? lv_obj_get_parent(g_pp_glyph) : NULL,
-                         g_next_glyph ? lv_obj_get_parent(g_next_glyph) : NULL, g_qs_hdr, nt, {0}, {0} };
+                         g_next_glyph ? lv_obj_get_parent(g_next_glyph) : NULL, g_qs_hdr, g_qs_conn_bar, nt, {0}, {0} };
         for(int i = 0; i < nt; i++){ q.tile[i] = g_tile_dot[ids[i]]; q.cap[i] = g_tile_lbl[ids[i]]; }
         theme_kit()->quicksettings(&q);
     }
@@ -635,6 +809,7 @@ void quicksettings_refresh(int playing){
         lv_obj_set_style_text_font(g_next_glyph, book ? TF(UI_16) : TF(UI_22), 0);
     }
     beam_sync();
+    qs_conn_sync();
     for(int i=0;i<QT_COUNT;i++){
         if(!g_tile_dot[i]) continue;
         if(tile_local_blocked(i))
@@ -644,6 +819,7 @@ void quicksettings_refresh(int playing){
         tile_recolor(i, qtile_is_on(i));
     }
     beam_poll_sync();
+    conn_poll_sync();
     /* Favourite is refused while casting: the tile is shown dimmed (a tap says why) instead of looking available. Only a change touches it. */
     lv_obj_t *ft = g_tile_dot[QT_FAV]; int cast = playback_source() != PB_SRC_LOCAL;
     lv_obj_t *fc = g_tile_lbl[QT_FAV];

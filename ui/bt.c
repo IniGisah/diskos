@@ -76,6 +76,11 @@ static lv_timer_t *g_info_live_timer;
 static int g_autoroute_wait;
 static char g_sel_mac[20];     /* device selected for the details screen */
 static char g_bt_autorouted[20];
+static char g_conn_name_mac[20];
+static char g_conn_name[64];
+static unsigned g_conn_name_handle;
+static char g_conn_name_query_mac[20];
+static lv_timer_t *g_conn_name_timer;
 static char g_autoroute_fail_mac[20];
 static int  g_autoroute_fails;
 static uint32_t g_autoroute_backoff_until;
@@ -1186,6 +1191,64 @@ static void bt_enable(void){
     }
     bg_system(cmd);
 }
+static int bt_info_prop(const char *buf, const char *key, char *out, int cap);
+static void bt_conn_name_cache_set(const char *mac, const char *name){
+    if(!mac || !mac[0] || !name || !name[0]) return;
+    snprintf(g_conn_name_mac, sizeof g_conn_name_mac, "%s", mac);
+    snprintf(g_conn_name, sizeof g_conn_name, "%s", name);
+}
+static void bt_conn_name_resolve_cancel(void){
+    if(g_conn_name_timer){ lv_timer_del(g_conn_name_timer); g_conn_name_timer = NULL; }
+    if(g_conn_name_handle){
+        proc_cancel(g_conn_name_handle);
+        bt_job_add(g_conn_name_handle, JOB_DRAIN, NULL);
+        g_conn_name_handle = 0;
+    }
+    g_conn_name_query_mac[0] = 0;
+}
+static void bt_conn_name_poll_cb(lv_timer_t *t){
+    (void)t;
+    if(!g_conn_name_handle){ bt_conn_name_resolve_cancel(); return; }
+    char buf[2048];
+    int r = proc_poll(g_conn_name_handle, buf, sizeof buf);
+    if(!r) return;
+    char qmac[20];
+    snprintf(qmac, sizeof qmac, "%s", g_conn_name_query_mac);
+    g_conn_name_handle = 0;
+    g_conn_name_query_mac[0] = 0;
+    if(g_conn_name_timer){ lv_timer_del(g_conn_name_timer); g_conn_name_timer = NULL; }
+    if(r == PROC_COMPLETE){
+        char v[249];
+        if((bt_info_prop(buf, "Alias:", v, sizeof v) && v[0]) ||
+           (bt_info_prop(buf, "Name:", v, sizeof v) && v[0])){
+            bt_conn_name_cache_set(qmac, v);
+            if(screen_current() == SCR_QUICK) quicksettings_refresh(ui_transport_playing());
+            return;
+        }
+    }
+    /* On timeout/failure/missing name, cache the MAC so we do not spin-retry. */
+    bt_conn_name_cache_set(qmac, qmac);
+}
+static void bt_conn_name_resolve_start(const char *mac){
+    if(!mac || !bt_mac_valid(mac)) return;
+    if(!strcasecmp(g_conn_name_mac, mac) && g_conn_name[0]) return;
+    if(g_conn_name_handle && !strcasecmp(g_conn_name_query_mac, mac)) return;
+    if(g_conn_name_handle) bt_conn_name_resolve_cancel();
+    char cmd[128];
+    snprintf(cmd, sizeof cmd, "bluetoothctl info %s 2>/dev/null", mac);
+    g_conn_name_handle = proc_start(cmd, 800, 2048);
+    if(!g_conn_name_handle){
+        bt_conn_name_cache_set(mac, mac);
+        return;
+    }
+    snprintf(g_conn_name_query_mac, sizeof g_conn_name_query_mac, "%s", mac);
+    g_conn_name_timer = lv_timer_create(bt_conn_name_poll_cb, 120, NULL);
+}
+static void bt_notify_conn_change(void){
+    ui_status_refresh();
+    if(screen_current() == SCR_QUICK) quicksettings_refresh(ui_transport_playing());
+}
+
 static void bt_disable(void){
     bt_stage2_cancel();
     bootrestore_cancel();   /* Off must also cancel the independent boot observer */
@@ -1193,6 +1256,9 @@ static void bt_disable(void){
     s_rx_resume_out_mac[0] = 0;
     ui_bt_route_prepare_cancel();
     bt_codec_async_cancel();
+    bt_conn_name_resolve_cancel();
+    g_conn_name_mac[0] = 0;
+    g_conn_name[0] = 0;
     ui_bt_live_codec_observe("", 0, 0);
     scan_abort();
     bt_autoroute_stop();
@@ -1233,7 +1299,6 @@ static int bt_autoroute_allowed_cb(const char *mac, void *ctx){
     (void)ctx;
     return bt_route_allowed(mac);
 }
-static int bt_info_prop(const char *buf, const char *key, char *out, int cap);
 /* A missing PCM is not a missing radio link (codec rebuilds remove PCMs).
  * Return 1 for confirmed down, 0 for connected, -1 for unknown, -2 for pending. */
 static int bt_link_disconnected(const char *mac, int timeout_ms){
@@ -1297,6 +1362,7 @@ static void bt_autoroute_poll_cb(lv_timer_t *t){
                 if(rc == 0){
                     g_bt_autorouted[0] = 0; misses = absent_polls = 0; missing[0] = 0;
                     if(screen_current() == SCR_BT){ if(g_scan_n > 0) scan_render(); bt_status_note_sync(); scan_kick(); }
+                    bt_notify_conn_change();
                 }
             }
             if(t) lv_timer_resume(t);
@@ -1320,6 +1386,7 @@ static void bt_autoroute_poll_cb(lv_timer_t *t){
             g_autoroute_fails = 0;
             ui_bt_route_prepare_cancel();
             bt_status_note_sync();
+            bt_notify_conn_change();
             if(t) lv_timer_resume(t);
             return;
         }
@@ -1391,6 +1458,7 @@ static void bt_autoroute_poll_cb(lv_timer_t *t){
             if(rc == 0){
                 g_bt_autorouted[0] = 0; misses = absent_polls = 0; missing[0] = 0;
                 if(screen_current() == SCR_BT){ if(g_scan_n > 0) scan_render(); bt_status_note_sync(); scan_kick(); }
+                bt_notify_conn_change();
             }
         }
         if(t) lv_timer_resume(t);
@@ -1414,6 +1482,7 @@ static void bt_autoroute_poll_cb(lv_timer_t *t){
         g_autoroute_fails = 0;
         ui_bt_route_prepare_cancel();
         bt_status_note_sync();
+        bt_notify_conn_change();
         if(t) lv_timer_resume(t);
         return;
     }
@@ -1440,6 +1509,7 @@ static void bt_autoroute_start(void){
 }
 static void bt_autoroute_stop(void){
     bt_capture_drop_except(NULL);
+    bt_conn_name_resolve_cancel();
     if(g_bt_autoroute_timer){ lv_timer_del(g_bt_autoroute_timer); g_bt_autoroute_timer = NULL; }
     g_bt_autorouted[0] = 0;
     g_autoroute_fail_mac[0] = 0;
@@ -1462,6 +1532,7 @@ void bt_note_routed(const char *mac){
         } else if(screen_current() == SCR_BT_INFO && !strcasecmp(g_sel_mac, mac)){
             bt_info_refresh();
         }
+        bt_notify_conn_change();
     }
 }
 int bt_note_route_failed(const char *mac){
@@ -1906,6 +1977,7 @@ static void bt_info_apply(const char *raw_buf){
         ((bt_info_prop(buf,"Alias:",v,sizeof v) && v[0]) ||
          (bt_info_prop(buf,"Name:",v,sizeof v) && v[0])) ? v : buf && *buf ? g_sel_mac : tr("Unknown");
     snprintf(g_info_name,sizeof g_info_name,"%s",display);
+    if(strcmp(g_info_name, tr("Unknown")) != 0) bt_conn_name_cache_set(g_sel_mac, g_info_name);
     if(g_inf_name) lv_label_set_text(g_inf_name,g_info_name);
     int paired=bt_info_prop(buf,"Paired:",v,sizeof v) && !strcmp(v,"yes");
     if(g_rename) { if(paired) lv_obj_remove_state(g_rename,LV_STATE_DISABLED); else lv_obj_add_state(g_rename,LV_STATE_DISABLED); }
@@ -2093,6 +2165,7 @@ static void bt_disconnect(const char *mac){
     ui_toast(bt_disconnect_job(mac) ? tr("Disconnecting...") : tr("Connection failed"));
     if(screen_current() == SCR_BT && g_list && g_scan_n > 0) scan_render();
     bt_status_note_sync();
+    bt_notify_conn_change();
 }
 /* Forget = remove (BlueZ drops the link first). The result toast arrives when the job finishes. */
 static void bt_forget(const char *mac){
@@ -2107,6 +2180,7 @@ static void bt_forget(const char *mac){
     if(!h){ ui_toast(tr("Couldn't forget device")); return; }
     bt_job_add(h, JOB_FORGET, mac);
     bt_status_note_sync();
+    bt_notify_conn_change();
 }
 /* Tapping a connected sink is an explicit choice: it replaces any earlier ownership, ends an older attempt and
  * authorizes this MAC. */
@@ -2459,6 +2533,8 @@ static void bt_scan_mark_connected(const char *mac, int set_bits, int clear_bits
     for(int i = 0; i < g_scan_n; i++){
         if(!strcasecmp(g_scan_res[i].mac, mac)){
             g_scan_res[i].connected = (g_scan_res[i].connected & ~clear_bits) | set_bits;
+            if((set_bits & 1) && g_scan_res[i].name[0])
+                bt_conn_name_cache_set(mac, g_scan_res[i].name);
             break;
         }
     }
@@ -2491,6 +2567,73 @@ static void bt_scan_collect_connected_other(const char *keep_mac, char *out_mac,
         }
     }
     pthread_mutex_unlock(&g_scan_mu);
+}
+
+static int bt_tx_connected_mac(char *out, size_t cap){
+    if(out && cap > 0) out[0] = 0;
+    const char *routed = ui_route_mac();
+    if(routed && bt_mac_valid(routed)){
+        if(out && cap > 0) snprintf(out, cap, "%s", routed);
+        return 1;
+    }
+    if(g_bt_autorouted[0] && bt_mac_valid(g_bt_autorouted)){
+        if(out && cap > 0) snprintf(out, cap, "%s", g_bt_autorouted);
+        return 1;
+    }
+    int found = 0;
+    pthread_mutex_lock(&g_scan_mu);
+    for(int i = 0; i < g_scan_n; i++){
+        if(g_scan_res[i].connected & 1){
+            if(bt_mac_valid(g_scan_res[i].mac)){
+                if(out && cap > 0) snprintf(out, cap, "%s", g_scan_res[i].mac);
+                found = 1;
+            }
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_scan_mu);
+    return found;
+}
+int bt_is_connected(void){
+    if(!bt_radio_on()) return 0;
+    if(ui_get_source_mode() == 2 || (modelock_is_active() && modelock_get_mode() == 2)){
+        bt_rx_state_t rx;
+        bt_rx_get_state(&rx);
+        return rx.connected ? 1 : 0;
+    }
+    char mac[20];
+    return bt_tx_connected_mac(mac, sizeof mac);
+}
+int bt_connected_name(char *out, size_t cap){
+    if(out && cap > 0) out[0] = 0;
+    if(!bt_radio_on()) return 0;
+    if(ui_get_source_mode() == 2 || (modelock_is_active() && modelock_get_mode() == 2)){
+        bt_rx_state_t rx;
+        bt_rx_get_state(&rx);
+        if(!rx.connected) return 0;
+        if(out && cap > 0) snprintf(out, cap, "%s", rx.dev_name[0] ? rx.dev_name : tr("Connected"));
+        return 1;
+    }
+    char mac[20];
+    if(!bt_tx_connected_mac(mac, sizeof mac)) return 0;
+    int found_name = 0;
+    pthread_mutex_lock(&g_scan_mu);
+    for(int i = 0; i < g_scan_n; i++){
+        if(!strcasecmp(g_scan_res[i].mac, mac) && g_scan_res[i].name[0]){
+            if(out && cap > 0) snprintf(out, cap, "%s", g_scan_res[i].name);
+            found_name = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_scan_mu);
+    if(found_name) return 1;
+    if(!strcasecmp(g_conn_name_mac, mac) && g_conn_name[0]){
+        if(out && cap > 0) snprintf(out, cap, "%s", g_conn_name);
+        return 1;
+    }
+    bt_conn_name_resolve_start(mac);
+    if(out && cap > 0) snprintf(out, cap, "%s", mac);
+    return 1;
 }
 
 static void scan_append_from_list(const char *list_buf, bt_scan_dev_t *res, int *n, int64_t deadline){
@@ -2680,6 +2823,7 @@ static void scanpoll_cb(lv_timer_t *t){
     }
     if(g_scanpoll_timer){ lv_timer_del(g_scanpoll_timer); g_scanpoll_timer = NULL; }
     if(done) scan_render();
+    if(done) bt_notify_conn_change();
     if(g_scan_pending){
         if(g_at.stage == AT_IDLE){ g_scan_pending = 0; scan_kick(); }
         return;

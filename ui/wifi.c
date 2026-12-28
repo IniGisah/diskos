@@ -2349,6 +2349,7 @@ static void wifi_submit_connect(const char *ssid, const char *key){
 }
 void wifi_power_set(int on){
     g_view.ready = 0; g_view.online = on ? -1 : 0;
+    g_view.ssid[0] = 0;
     wifi_submit(WIFI_POWER, NULL, NULL, on);
     cfg_set_int("wifi_on", !!on);
     if(g_sw){ if(on) lv_obj_add_state(g_sw, LV_STATE_CHECKED); else lv_obj_clear_state(g_sw, LV_STATE_CHECKED); }
@@ -2360,6 +2361,10 @@ int wifi_connectivity(void){
     if(!wifi_control_on()) return 0;
     if(g_view.epoch != atomic_load(&g_intent_epoch) || g_view.player != ipc_generation()) return -1;
     return g_view.online;
+}
+const char *wifi_connected_ssid(void){
+    if(wifi_connectivity() != 1) return "";
+    return g_view.ssid;
 }
 static void start_scan(void){
     if(screen_current() != SCR_WIFI) return;
@@ -2443,10 +2448,18 @@ void wifi_supervise(void){
     pthread_mutex_lock(&wifi_mu); ready = wifi_mail_ready; mail = g_mail; wifi_mail_ready = 0; pthread_mutex_unlock(&wifi_mu);
     if(!lit){ scan_stop(); rescan_spin_set(0); }
     if(!ready || mail.epoch != atomic_load(&g_intent_epoch) || mail.player != ipc_generation()) return;
-    unsigned toast = g_view.toast_seq, pwfail = g_view.pw_fail_seq; g_view = mail;
+    unsigned toast = g_view.toast_seq, pwfail = g_view.pw_fail_seq;
+    int prev_online = g_view.online;
+    char prev_ssid[64];
+    snprintf(prev_ssid, sizeof prev_ssid, "%s", g_view.ssid);
+    g_view = mail;
     if(mail.seed >= 0 && cfg_get_int("wifi_on", -1) < 0) cfg_set_int("wifi_on", mail.seed);
     if(mail.pw_fail_seq != pwfail && mail.pw_fail_ssid[0]) wifi_pw_fail_notice(mail.pw_fail_ssid, page);
     else if(mail.toast_seq != toast && mail.toast[0]) ui_toast(tr(mail.toast));
+    if(g_view.online != prev_online || strcmp(g_view.ssid, prev_ssid) != 0){
+        ui_status_refresh();
+        if(page == SCR_QUICK) quicksettings_refresh(ui_transport_playing());
+    }
     if(lit){
         if(page == SCR_WIFI) scan_fill();
         if(page == SCR_WIFI_INFO) wifi_info_refresh();

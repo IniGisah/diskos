@@ -562,12 +562,13 @@ static void status_poll_cb(lv_timer_t *t){
         }
     }
 
-    wifi=wifi_connectivity()==1; /* certified worker snapshot, including association and DHCP ownership */
+    wifi = wifi_connectivity() == 1 ? 2 : (wifi_control_on() ? 1 : 0);
 
-    /* BT icon = the ACTUAL radio state via bt_radio_on() (a cheap rfkill /sys read, no process spawn).
+    /* BT icon = the ACTUAL radio state via bt_radio_on() (a cheap rfkill /sys read, no process spawn),
+     * upgraded to 2 when a TX or RX peer is connected.
      * Using the cfg "bt_on" intent alone went stale when the stock firmware brought BT up at boot out
      * from under us (icon/tile said off while BT was really on). rfkill reflects reality either way. */
-    bt = bt_radio_on();
+    bt = bt_is_connected() ? 2 : (bt_radio_on() ? 1 : 0);
 
     const char *rmac = ui_route_mac();
     const char *jack_badge = ((!rmac || !rmac[0]) && modes_output_route() == OUT_INTERNAL)
@@ -6589,6 +6590,15 @@ int main(int argc, char **argv){
                         ui_toast("USB DAC connected");
                     }
                 }
+            }
+        } else if(ui_get_source_mode() == 2 && ui_bt_rx_usb_out_enabled()){
+            unsigned tip_seq = 0;
+            int tip_evt = ipc_tip_event(&tip_seq);
+            usb_dac_disconnected_latched = 1;
+            if(tip_seq != last_tip_seq){
+                last_tip_seq = tip_seq;
+                if(tip_evt == 0x0213) bt_rx_usb_hotplug_notify(0);
+                else if(tip_evt == 0x0212) bt_rx_usb_hotplug_notify(1);
             }
         } else {
             usb_dac_disconnected_latched = 1;
