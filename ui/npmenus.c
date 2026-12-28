@@ -426,12 +426,12 @@ static void nphub_populate(void){
             menu_row(g_hub_list, "Paired Devices", hub_bt_devices_cb, NULL);
             menu_row(g_hub_list, "Pair New Device", hub_bt_force_pairing_cb, NULL);
             menu_row(g_hub_list, "Return to Local", hub_local_cb, NULL);
-            menu_row(g_hub_list, "Source", hub_source_cb, NULL);
+            menu_row(g_hub_list, "Mode", hub_source_cb, NULL);
             return;
         } else {
             lv_obj_t *row = menu_row(g_hub_list, "Return to Local", hub_local_cb, NULL);
             lv_obj_set_width(row, 240);
-            row = menu_row(g_hub_list, "Source", hub_source_cb, NULL);
+            row = menu_row(g_hub_list, "Mode", hub_source_cb, NULL);
             lv_obj_set_width(row, 240);
             return;
         }

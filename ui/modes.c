@@ -419,7 +419,7 @@ void modes_create(lv_obj_t *root){
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
 
     /* back button (kept out of the clipped top-left corner) */
-    ui_header(root, tr("Source"));
+    ui_header(root, tr("Mode"));
 
     /* vertical list of mode rows */
     g_col = lv_obj_create(root);
