@@ -646,6 +646,7 @@ static void restart_tick(lv_timer_t *t){
         if(!WIFEXITED(st) || WEXITSTATUS(st) != 0){ restart_fail("Couldn't restart - card flush failed"); return; }
         stop_child(&g_rst_clock);   /* the RTC save had the whole wait; a still-running one is stuck */
         power_sd_remount_ro("restart");
+        power_restart_clear_resume_flag();
         reboot(RB_AUTOBOOT);        /* direct syscall: no shell, no PATH, no binary on disk */
         bounded_detached("reboot", 5000);   /* only reached if the syscall was refused */
         restart_fail("Couldn't restart - try again");

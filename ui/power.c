@@ -293,6 +293,7 @@ pw_phase_t power_shutdown_tick(void){
 #include "config.h"
 #include "fwcaps.h"
 #include "ipc.h"
+#include "musicdb.h"
 #include "art.h"
 #include "scanner.h"
 #include "shutdown_anim.h"
@@ -303,6 +304,7 @@ pw_phase_t power_shutdown_tick(void){
 #include "i18n.h"
 #include <stdlib.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <signal.h>
 #include <sys/mount.h>
@@ -449,9 +451,31 @@ static void real_toast(void *c, const char *m){
 }
 static void real_end_beams(void *c){ (void)c; ui_power_beams_end(); }
 
+/* Save the current song's playback position (whole seconds) into MEMORY_PLAY so Resume Playback keeps the place. */
+static void power_save_resume_place(void){
+    track_state_t st;
+    ipc_get_state(&st);
+    if(st.have_track && st.path[0] && st.position_ms >= 0)
+        mdb_resume_place_save(st.path, st.position_ms);
+}
+
+/* Restart only. The stock player creates POWER_RESUME_FLAG when it resumes at boot and removes it in its own power-off
+ * routine; a Restart reboots without that routine, so the next boot would read the flag as a crash and drop the resume
+ * row. Removed once the restart is committed, and made durable with a directory fsync (/usr/data is UBIFS; reboot(2)
+ * does not flush it). */
+void power_restart_clear_resume_flag(void){
+    power_save_resume_place();
+    if(unlink(POWER_RESUME_FLAG) != 0) return;
+    int fd = open(POWER_RESUME_DIR, O_RDONLY | O_DIRECTORY);
+    if(fd < 0) return;
+    (void)fsync(fd);
+    close(fd);
+}
+
 int power_shutdown_request(void){
     if(!power_supported()){ ui_toast(tr("Not available on this firmware")); return -1; }
     if(power_shutdown_phase() == PW_PROTECTED){ ui_toast(tr("Shutdown didn't complete - restart the Disc to use the card")); return -1; }
+    power_save_resume_place();
     power_ops_t o = { real_quiesce_begin, real_drained, real_quiesce_end, real_sync_start, real_sync_poll, real_sync_kill,
                       real_send, real_now, real_toast, NULL, real_end_beams };
     return power_shutdown_request_with(&o, ui_screen_backlight_on());

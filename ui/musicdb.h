@@ -66,6 +66,8 @@ int               mdb_song_meta_by_path(const char *path, char *album, int acap,
  * list_type (0=all,2=artist,3=album,10=genre) + name, matching mq_player's
  * exact ORDER BY so a tap lands on the exact track. Returns >=1. */
 int               mdb_play_pos(int id, int list_type, const char *name);
+/* Resume Playback, at power-off: save the place in the song (whole seconds) in MEMORY_PLAY. */
+void              mdb_resume_place_save(const char *path, long position_ms);
 /* Current/last playing track from MEMORY_PLAY (for startup state-sync).
  * Fills *out (title/artist/album/dur_ms/id), *pos_ms, *is_playing. 1 if found. */
 int               mdb_current_play(mdb_song_t *out, int *pos_ms, int *is_playing);

@@ -451,10 +451,10 @@ static int wifi_rfkill_blocked(void){
     }
     return -1;
 }
+/* Effective Wi-Fi: is the supplicant running. The V2.57/V2.73 boot rule only saves WIFI_STATUS=0 (P273 0x52d6c0): it does
+ * not run wifi_down.sh, so the radio stays unblocked and rfkill says nothing about stock's decision. */
 static int wifi_effective(void){
-    int daemon=wifi_radio_on(),blocked=wifi_rfkill_blocked();
-    if(daemon || blocked==0) return 1;
-    return blocked==1 ? 0 : -1;
+    return wifi_radio_on();
 }
 
 int wifi_control_on(void){
@@ -470,6 +470,9 @@ static void wifi_reconcile_poll(void){
         first_generation = (g_reco_gen == 0xFFFFFFFFu);
         g_reco_gen = gen; g_reco_hold = 1; g_reco_rx0 = rx; g_reco_epoch0 = g_intent_epoch;
         g_reco_armed_at = now; g_reco_seen_rx = 0; g_reco_probe_at = now - 1000; g_reco_eval_at = now - RECO_PROBE_MS;
+        /* The UI starts before the player and pairs with it about 30 s later: that is also a new generation. Stock's
+         * boot rule does not stop a running service, so there is nothing to wait for. */
+        if(!first_generation && wifi_effective() == 1) g_reco_hold = 0;
     }
     if(!g_reco_hold) return;
     if(g_intent_epoch != g_reco_epoch0){ g_reco_hold = 0; return; }

@@ -148,6 +148,13 @@ int  power_shutdown_request_with(const power_ops_t *o, int screen_lit);
  * per player generation with the real SD quiesce, `sync` child and beam end. Never a prompt (aa03 value 0002). */
 void power_poll_player_poweroff(void);
 int  power_shutdown_announced_with(const power_ops_t *o, int screen_lit, unsigned gen);   /* + the closing animation when it started */
+/* Stock player's "resumed at boot" marker: left behind, the next boot treats it as a crash and drops MEMORY_PLAY. */
+#ifndef POWER_RESUME_FLAG
+#define POWER_RESUME_DIR  "/usr/data/fiio"
+#define POWER_RESUME_FLAG POWER_RESUME_DIR "/memory_playing_flag"
+#endif
+void power_restart_clear_resume_flag(void);
+
 uint32_t power_next_deadline(void);
 void power_tick(uint32_t last_input_ms, int playing);   /* main loop: shutdown state machine, idle timer, temperature notice */
 void power_note_input(void);    /* a physical key was pressed (volume) */

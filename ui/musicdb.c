@@ -85,6 +85,16 @@ static void trim(char *s){
  * worker's busy handler or statement mutex cannot stall the display thread. */
 static sqlite3 *g_db;
 static pthread_mutex_t g_db_mu = PTHREAD_MUTEX_INITIALIZER;
+/* Resume Playback: the player saves the song only with UPDATE MEMORY_PLAY ... WHERE ID=1 and adds that row only when it
+ * creates the table, so a table without the row never saves a place again. Put the player's own default row back. Best
+ * effort: no table is the player's business, and a busy database is tried again at the next start. */
+static void resume_row_repair(sqlite3 *d){
+    sqlite3_stmt *st = NULL;
+    int missing = sqlite3_prepare_v2(d, "SELECT 1 FROM MEMORY_PLAY WHERE ID=1;", -1, &st, NULL) == SQLITE_OK &&
+                  sqlite3_step(st) == SQLITE_DONE;
+    sqlite3_finalize(st);
+    if(missing) sqlite3_exec(d, "INSERT INTO MEMORY_PLAY (ID,MUSIC_ID) VALUES (1,0);", 0, 0, 0);
+}
 static sqlite3 *db(void){
     pthread_mutex_lock(&g_db_mu);
     if(!g_db){
@@ -123,7 +133,7 @@ static sqlite3 *db(void){
             rc=sqlite3_exec(tmp, "CREATE TABLE IF NOT EXISTS DISKOS_PL_EXPORT(PID INTEGER PRIMARY KEY, UID INTEGER NOT NULL);", 0, 0, 0);
             busy |= rc==SQLITE_BUSY || rc==SQLITE_LOCKED;
             if(busy) sqlite3_close(tmp);   /* retry schema setup after the lock clears */
-            else g_db = tmp;
+            else { resume_row_repair(tmp); g_db = tmp; }
         } else if(tmp){ sqlite3_close(tmp); }
     }
     sqlite3 *ret = g_db;
@@ -723,6 +733,20 @@ int mdb_song_meta_by_path(const char *path, char *album, int acap, char *artist,
     }
     sqlite3_finalize(st); sqlite3_close(d);
     return found;
+}
+
+/* The player saves the song in MEMORY_PLAY but not the place in it: the stock UI writes that itself at power-off, in
+ * whole seconds (V2.73 mq_ui 0x430518, V2.57 0x42ce30). Only while the saved song is the file at `path` (CUE tracks
+ * share one). Best effort: a busy database means the song resumes from its start. */
+void mdb_resume_place_save(const char *path, long position_ms){
+    sqlite3 *d = db();
+    sqlite3_stmt *st;
+    if(!d || sqlite3_prepare_v2(d, "UPDATE MEMORY_PLAY SET POSITION=? WHERE ID=1 AND MUSIC_ID IN "
+                                   "(SELECT ID FROM SONG WHERE PATH=?);", -1, &st, NULL) != SQLITE_OK) return;
+    sqlite3_bind_int(st, 1, (int)(position_ms / 1000));
+    sqlite3_bind_text(st, 2, path, -1, SQLITE_STATIC);
+    (void)sqlite3_step(st);
+    sqlite3_finalize(st);
 }
 
 /* The current/last "memory play" track (MEMORY_PLAY in song.db) + resume info,

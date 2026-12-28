@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <strings.h>
 #include <ctype.h>
 #include <errno.h>
@@ -921,7 +922,8 @@ void folderbrowser_create(lv_obj_t *root){
 }
 
 void folderbrowser_open(void){
-    snprintf(g_dir, sizeof g_dir, "%s", FB_ROOT);   /* always (re)enter at the SD root */
+    if(!g_dir[0] || strncmp(g_dir, FB_ROOT, strlen(FB_ROOT)) != 0 || access(g_dir, R_OK | X_OK) != 0)
+        snprintf(g_dir, sizeof g_dir, "%s", FB_ROOT);
     fb_scan();
     screen_show(SCR_FOLDER);
 }

@@ -1261,7 +1261,8 @@ static int route_bt(const char *mac, int automatic){
     char f[48];
     if(!rrc && ui_bt_codec_frame(norm, f, sizeof f) != 0) rrc = -1;
     if(!rrc && route_send(f, send_auto, gen) != 0) rrc = -1;
-    if(!rrc && st.volume_seq){ char v[16]; snprintf(v, sizeof v, "0715000C%04X", st.volume); if(route_send(v, send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1; }
+    /* V2.73 keeps one level per Bluetooth device and applies it itself: the wired level sent here would replace it. */
+    if(!rrc && st.volume_seq && fw_os_ver() != 273){ char v[16]; snprintf(v, sizeof v, "0715000C%04X", st.volume); if(route_send(v, send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1; }
     /* Safe minimal resume; deterministic load/play remains a future improvement. */
     if(!rrc && st.have_track && st.position_ms > 0 && (!automatic || (conf && st.player_confirmed && !st.provisional && st.player_generation == gen))) if(route_seek(st.position_ms, send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;  /* resume position, not restart */
     if(!rrc && was_playing && route_send("0201000C0000", send_auto, gen) != 0 && (automatic || loss_accepted)) rrc = -1;       /* play */
