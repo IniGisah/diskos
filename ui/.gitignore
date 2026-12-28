@@ -31,7 +31,11 @@ tests/avrcp_test
 tests/charger_test
 tests/autoeq_test
 tests/jack_test
+tests/motion_test
+tests/thirdparty_apps_test
 tests/usage_test
+tests/v130_test
+tests/wifiscan_test
 
 # UI and FreeType build products
 mq_ui
