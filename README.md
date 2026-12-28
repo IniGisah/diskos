@@ -8,8 +8,8 @@
 ### A custom round-screen interface and firmware for the FiiO Snowsky Disc
 
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-3D424B?style=flat-square)](docs/INSTALL.md#host-support)
-[![Release](https://img.shields.io/badge/release-v1.9.2-blue?style=flat-square)](CHANGELOG.md)
-[![Upstream](https://img.shields.io/badge/upstream-diskOS%201.3.0-green?style=flat-square)](https://github.com/b0hemia/diskos)
+[![Release](https://img.shields.io/badge/release-v1.9.3-blue?style=flat-square)](CHANGELOG.md)
+[![Upstream](https://img.shields.io/badge/upstream-diskOS%201.3.1-green?style=flat-square)](https://github.com/b0hemia/diskos)
 [![Device](https://img.shields.io/badge/device-FiiO%20Snowsky%20Disc-E06C75?style=flat-square)](docs/HARDWARE.md)
 [![Firmware](https://img.shields.io/badge/stock%20firmware-V2.09%20%7C%20V2.28%20%7C%20V2.40%20%7C%20V2.57%20%7C%20V2.73-4E9A06?style=flat-square)](docs/INSTALL.md#requirements)
 [![Docs](https://img.shields.io/badge/docs-complete-informational?style=flat-square)](docs/README.md)
@@ -25,7 +25,7 @@
 
 ## Overview
 
-**diskOS** is a custom user interface and firmware patch engineered specifically for the **FiiO Snowsky Disc** (Ingenic X2000 MIPS SoC). This repository is a customized fork maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized selectively with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.0. It replaces the stock interface with a bespoke, themeable UI tailored to the player's 360×360 circular display, while retaining FiiO's low-level audio engine, hardware decoders, and dual-CS43131 balanced DAC routing for bit-perfect local playback.
+**diskOS** is a custom user interface and firmware patch engineered specifically for the **FiiO Snowsky Disc** (Ingenic X2000 MIPS SoC). This repository is a customized fork maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized selectively with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.1. It replaces the stock interface with a bespoke, themeable UI tailored to the player's 360×360 circular display, while retaining FiiO's low-level audio engine, hardware decoders, and dual-CS43131 balanced DAC routing for bit-perfect local playback.
 
 The installer builds the system image locally on your host computer using an official FiiO firmware archive. It preserves existing music files and user data on the MicroSD card, retains dual-boot access to the stock interface, and incorporates hardware-level recovery protections.
 
@@ -34,7 +34,13 @@ The installer builds the system image locally on your host computer using an off
 
 ## Differences from Upstream
 
-This fork builds upon upstream [b0hemia/diskos v1.3.0](https://github.com/b0hemia/diskos), preserving all upstream capabilities (Snowsky Disc V2.73 support, third-party apps, low-battery safe turn-off countdown, sort tags, WAV tags, Gurmukhi/Devanagari/Urdu/Hebrew text shaping, 4 GiB shared cover cache, Beam to Cast/AirPlay, AirPlay Receiving, custom image screensavers, and network device renaming) while introducing significant enhancements to audio routing, Bluetooth workflows, wireless management, power stability, and round-screen ergonomics:
+This fork builds upon upstream [b0hemia/diskos v1.3.1](https://github.com/b0hemia/diskos), preserving all upstream capabilities (Snowsky Disc V2.73 support, third-party apps, low-battery safe turn-off countdown, sort tags, WAV tags, Gurmukhi/Devanagari/Urdu/Hebrew text shaping, 4 GiB shared cover cache, Beam to Cast/AirPlay, AirPlay Receiving, custom image screensavers, and network device renaming) while introducing significant enhancements to audio routing, Bluetooth workflows, wireless management, power stability, and round-screen ergonomics:
+
+### BT to USB DAC, Live Connection Indicators & AutoEQ Preview (v1.9.3)
+- **BT to USB DAC with Hotplug Replug Recovery**: Routes incoming Bluetooth audio directly to an external USB DAC at up to 192 kHz, with automatic pause/A2DP-reconnect/resume recovery on DAC unplug/replug (via IPC tip `0x0213`/`0x0212`), AVRCP `MediaPlayer1` fallback, LHDC-V5 RX clipping attenuation, and persisted RX `--initial-volume` (`/usr/data/bt_rx_init_vol`, default `48`).
+- **Live Wi-Fi & Bluetooth Connection Indicators**: 3-state radio icons with green connected dots on the Home status bar, Quick Settings tiles, and Bluetooth Receiver view, dynamic connected SSID/device captions, clickable bottom connection chips in Quick Settings, and `"Source"` renamed to `"Mode"` across all 11 languages.
+- **Custom EQ Parametric/AutoEQ Preview & Async Import**: Displays fractional dB gains and real band frequencies for parametric slots (`mdb_get_peq_param_view()`), runs AutoEQ imports asynchronously via timer-paced frames on `fw_peq_band_edit()` firmwares, and fixes single-line truncation height.
+- **Selective Upstream v1.3.1 Sync**: Merges per-device Bluetooth volume on V2.73, safer shutdown over Bluetooth, Resume Playback position preservation, Wi-Fi startup/symbol fixes, Opus folder playback, Back swipe up one folder, flash chip ID/status checks, and the Windows V2.73 firmware download fix.
 
 ### Bluetooth Battery Reporting & TX LHDC-V5 Fix (v1.9.2)
 - **RX & TX Bluetooth Battery Reporting (1% precision)**: Added sysfs battery polling (`cw221X-bat` with fallback) and HFP 1.7 HF Indicators (`AT+BIND` / `AT+BIEV=2,<0-100>`) in `payload/bluealsa-custom` (with `+IPHONEACCEV` 10% fallback), wired `hfp-hf` (RX) and `hfp-ag` (TX) in `payload/bluealsa`, and displayed connected headphone battery % in the Bluetooth device list and Device Info screen (`ui/bt.c`, `ui/bt_tx_logic.h`).

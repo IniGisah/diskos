@@ -4,11 +4,28 @@ All notable changes to diskOS are documented here.
 
 Entries follow the Keep a Changelog format, with Added, Changed, and Fixed categories where applicable.
 
-## [Unreleased]
+## [1.9.3] - 2026-12-28
+
+Patch release incorporating selective upstream `v1.3.1` (`79a5683`) fixes, **BT to USB DAC** hotplug replug recovery and RX initial volume persistence, live **Wi-Fi/Bluetooth connection indicators** with the `"Source"` → `"Mode"` rename, and **Custom EQ parametric/AutoEQ preview & async import**.
 
 ### Added
 
-- **BT to USB DAC (phone -> Bluetooth receiving -> external USB DAC)** (`ui/modes.c`, `ui/main.c`, `ui/modes.h`, `ui/screens.h`, `ui/modelock.c`, `ui/ui.c`, `docs/COMMAND_MAP.md`, `docs/HARDWARE.md`): New Source row sends `0818`, `0666 3` (out_dev USB_HOST), `0642 5` (DWC2 host + 5V VBUS), `0657 6` (BT sink), and persists `bt_rx_usb_out=1`. Plain Bluetooth Receiving clears the flag and keeps the internal DAC route. BT receiving view shows `· USB DAC` in the codec badge. Verified on V2.73 hardware: phone -> Bluetooth -> USB DAC playback works at 192 kHz. **DAC replug recovery**: when the DAC is unplugged, diskOS pauses the phone; when it returns, diskOS reconnects the phone A2DP profile and resumes playback so `mq_player` opens the new USB PCM. The Bluetooth sink and the phone ACL link stay up during recovery.
+- **BT to USB DAC (phone -> Bluetooth receiving -> external USB DAC)** (`ui/modes.c`, `ui/main.c`, `ui/modes.h`, `ui/screens.h`, `ui/modelock.c`, `ui/ui.c`, `docs/COMMAND_MAP.md`, `docs/HARDWARE.md`): New Mode row sends `0818`, `0666 3` (out_dev USB_HOST), `0642 5` (DWC2 host + 5V VBUS), `0657 6` (BT sink), and persists `bt_rx_usb_out=1`. Plain Bluetooth Receiving clears the flag and keeps the internal DAC route. BT receiving view shows `· USB DAC` in the codec badge. Verified on V2.73 hardware: phone -> Bluetooth -> USB DAC playback works at 192 kHz. **DAC replug recovery**: when the DAC is unplugged, diskOS pauses the phone; when it returns, diskOS reconnects the phone A2DP profile and resumes playback so `mq_player` opens the new USB PCM. The Bluetooth sink and the phone ACL link stay up during recovery.
+- **BT to USB DAC Hotplug Recovery & RX Initial Volume Persistence** (`payload/bluealsa`, `ui/modelock.c`, `ui/modelock.h`, `ui/main.c`, `tests/test_bt_codec.py`): Added `--initial-volume` wrapper injection (default `48`, runtime override via `/usr/data/bt_rx_init_vol`), IPC tip `0x0213`/`0x0212` USB DAC hotplug notifications (`bt_rx_usb_hotplug_notify()`), AVRCP `MediaPlayer1` fallback, and a background A2DP reconnect worker that restores the saved BlueALSA volume.
+- **Live Wi-Fi & Bluetooth Connection Indicators** (`ui/home.c`, `ui/quicksettings.c`, `ui/bt.c`, `ui/wifi.c`, `ui/wifi.h`, `ui/ui.c`, `ui/main.c`, `ui/screens.h`, `ui/theme_kit.h`, `ui/theme_kits.c`): Upgraded Home status bar, Quick Settings tiles, and BT Receiver view to 3-state radio icons (off / on / connected with green dot), added `bt_is_connected()`, `bt_connected_name()`, and `wifi_connected_ssid()` snapshots, dynamic connected SSID/device captions, and a clickable bottom connection bar in Quick Settings.
+- **Custom EQ Parametric / AutoEQ Preview & Async Import** (`ui/musicdb.h`, `ui/musicdb.c`, `ui/eqcustom.c`, `ui/tests/autoeq_test.c`): Added `mdb_get_peq_param_view()` display-only reader for parametric slots, fractional dB gain and real band frequency label previews, timer-paced non-blocking AutoEQ import on `fw_peq_band_edit()` firmwares, and a squig.link CRLF export unit test.
+
+### Changed
+
+- **Selective Upstream v1.3.1 (`79a5683`) Sync**: Merged per-device Bluetooth volume persistence on V2.73, safer shutdown over Bluetooth with immediate card/USB trouble cancellation, Resume Playback position preservation at power-off/restart, Wi-Fi startup and symbol fixes, Opus folder playback, Back swipe up one folder, flash chip ID/status rule checks, and the Windows V2.73 firmware download fix.
+- **Rename `"Source"` to `"Mode"`** (`ui/modes.c`, `ui/npmenus.c`, `ui/quicksettings.c`, `ui/i18n/strings.tsv`, `ui/i18n_tables.c`): Updated navigation header, Quick Settings tile, Now Playing hub rows, and all 11 localization tables.
+- **Deploy Tooling** (`tools/diskos-deploy.sh`): Staged and pushed `libaptx*.so` shims and `bluealsa-cli` (`986468b`) and transported ADB remote commands `>= 900` chars via a temporary shell script to avoid truncation.
+- **Version Bump to 1.9.3** (`ui/version.h`, `diskos_installer/__init__.py`, `README.md`, `docs/`): Bumped version to `1.9.3` and rebuilt `payload/mq_ui`, `payload/mq_ui.manifest`, and `build/dist/diskos-v273-app.zip`.
+
+### Fixed
+
+- **LHDC-V5 RX Clipping & Shim Library Path Ordering** (`ed52928`): Prepended shim library paths and attenuated LHDC-V5 RX output to eliminate clipping.
+- **Custom EQ Label Clipping** (`ui/eqcustom.c`): Adjusted slot selector dimensions and import list label height for clean single-line truncation.
 
 ## [1.9.2] - 2026-12-23
 
