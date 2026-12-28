@@ -165,7 +165,16 @@ sys.stderr.write("\n")
 run_remote() {
   local cmd="$1"
   if [ "$TRANSPORT" = "adb" ]; then
-    "${ADB[@]}" shell "$cmd" | tr -d '\r'
+    if [ "${#cmd}" -ge 900 ]; then
+      local tmp_sh
+      tmp_sh="$(mktemp "/tmp/diskos-remote.XXXXXX.sh")"
+      printf '%s\n' "$cmd" > "$tmp_sh"
+      "${ADB[@]}" push "$tmp_sh" /tmp/.diskos-remote.sh >/dev/null
+      rm -f "$tmp_sh"
+      "${ADB[@]}" shell 'sh /tmp/.diskos-remote.sh; rc=$?; rm -f /tmp/.diskos-remote.sh; exit $rc' | tr -d '\r'
+    else
+      "${ADB[@]}" shell "$cmd" | tr -d '\r'
+    fi
   else
     "${SSH[@]}" "root@$IP" "$cmd"
   fi
