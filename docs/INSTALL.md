@@ -1,11 +1,11 @@
-# Install diskOS v1.9.3 (upstream 1.3.1)
+# Install diskOS v1.9.4 (upstream 1.3.1)
 
 [Home](../README.md) | [Tour](TOUR.md) | [Privacy](PRIVACY.md)
 
 > [!CAUTION]
 > Flashing replaces the Disc's system software. Stored data is not wiped, and the SD card is not changed. Back up the card and keep a copy of the saved stock image on separate storage. Use a reliable USB cable, keep it connected, and keep the computer awake until flashing finishes. An interrupted flash may require [mask-ROM recovery](#restore-stock-and-recover).
 
-The installer builds an image locally from an official FiiO firmware archive. Select the version already on your Disc, then use **Get firmware** to download and verify its ZIP, or **Browse...** for a matching local copy. It accepts V2.09, V2.28, V2.40, V2.57, and V2.73. This release installs diskOS **v1.9.3** (synchronized selectively with upstream v1.3.1), bundling the custom UI (`mq_ui`), Web UI remote daemon (`diskos-webd`), and custom BlueALSA (`bluealsa-custom`) with LHDC-V5 TX/RX, 1% HFP battery reporting, and BT to USB DAC output. See [Upgrading to v1.9.3](#upgrading-to-v193) for the update scope.
+The installer builds an image locally from an official FiiO firmware archive. Select the version already on your Disc, then use **Get firmware** to download and verify its ZIP, or **Browse...** for a matching local copy. It accepts V2.09, V2.28, V2.40, V2.57, and V2.73. This release installs diskOS **v1.9.4** (synchronized selectively with upstream v1.3.1), bundling the custom UI (`mq_ui`), Web UI remote daemon (`diskos-webd`), and custom BlueALSA (`bluealsa-custom`) with LHDC-V5 TX/RX, 1% HFP battery reporting, and BT to USB DAC output. See [Upgrading to v1.9.4](#upgrading-to-v194) for the update scope.
 
 ## Requirements
 
@@ -322,6 +322,10 @@ The installer rebuilds and checks the stock image before writing. Never resume a
 guessed block or bypass a refusal. If you cannot establish the matching firmware version,
 keep the logs and get help. The Linux installer also accepts
 `restore-stock --firmware <zip>` with the same matching firmware.
+
+## Upgrading to v1.9.4
+
+diskOS v1.9.4 focuses on **battery life, rendering efficiency, and cold-boot reliability**: Wi-Fi Fast PS (`wl PM=2`) with adaptive `pm2_sleep_ret`, V2.73 Bluetooth stuck-discovery & D-Bus churn fixes, first-try BT auto-route retry, `mq_ui` dark-mode deep idle, `-march=mips32r2` + software-draw `-O2` builds (~303 KB smaller, ~36% faster splash rendering), dynamic passive FPS (30 FPS lit / 20 FPS dimmed), `fiio_init.sh` 2 Hz idle polling (on USB flash), and direct `/dev/rtc0` cold-boot loading.
 
 ## Upgrading to v1.9.3
 

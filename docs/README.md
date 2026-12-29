@@ -15,7 +15,7 @@
 
 ---
 
-Welcome to the diskOS documentation directory for **v1.9.3** (maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized selectively with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.1). This index categorizes the guides, technical architecture documents, reverse-engineering catalogues, and reference manuals across the project.
+Welcome to the diskOS documentation directory for **v1.9.4** (maintained at [IniGisah/diskos](https://github.com/IniGisah/diskos), synchronized selectively with upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.1). This index categorizes the guides, technical architecture documents, reverse-engineering catalogues, and reference manuals across the project.
 
 ## Document Directory
 
@@ -56,7 +56,8 @@ Welcome to the diskOS documentation directory for **v1.9.3** (maintained at [Ini
 
 | Document | Description | Status |
 |---|---|---|
-| [**Release Notes v1.9.3**](RELEASE_NOTES_1.9.3.md) | Selective upstream v1.3.1 sync, BT to USB DAC with hotplug replug recovery and RX initial volume persistence, LHDC-V5 RX clipping fix, live Wi-Fi/BT connection indicators, `"Source"` → `"Mode"` rename, and Custom EQ parametric/AutoEQ preview & async import. | **Current** |
+| [**Release Notes v1.9.4**](RELEASE_NOTES_1.9.4.md) | Battery & power optimizations (Wi-Fi Fast PS `wl PM=2`, V2.73 BT stuck-discovery & D-Bus churn fix, dark-mode deep idle, `-march=mips32r2` + software-draw `-O2`, dynamic passive FPS, `fiio_init.sh` 2 Hz polling), BT first-try auto-route retry fix, and cold-boot RTC/startup improvements. | **Current** |
+| [**Release Notes v1.9.3**](RELEASE_NOTES_1.9.3.md) | Selective upstream v1.3.1 sync, BT to USB DAC with hotplug replug recovery and RX initial volume persistence, LHDC-V5 RX clipping fix, live Wi-Fi/BT connection indicators, `"Source"` → `"Mode"` rename, and Custom EQ parametric/AutoEQ preview & async import. | Historical |
 | [**Release Notes v1.9.1**](RELEASE_NOTES_1.9.1.md) | Full-duplex LHDC-V5 Bluetooth audio (TX/RX up to 192 kHz / 24-bit), `bluealsa-cli` compatibility shim, standalone `libfreeaptx` aptX/aptX-HD shims, fresh-flash BlueALSA cleanup, and dark screen-off backlight poll optimization. | Historical |
 | [**Release Notes v1.9.0**](RELEASE_NOTES_1.9.0.md) | Snowsky Disc V2.73 support, selective upstream 1.3.0 sync, 30/60 FPS selector, smooth touch/motion scrolling, custom PNG app icons, Polish (`LANG_PL`), installer v1.9.0, and ADB dev tooling. | Historical |
 | [**Release Notes v1.8.0**](RELEASE_NOTES_1.8.0.md) | SGM41513/CW2217 charge control & live mA, AutoEQ `.txt` importer, per-device/per-jack EQ, 3.5mm/4.4mm jack detection, manual NTP sync, and power/scan optimizations. | Historical |

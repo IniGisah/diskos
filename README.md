@@ -8,7 +8,7 @@
 ### A custom round-screen interface for the FiiO Snowsky Disc
 
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-3D424B?style=flat-square)](docs/INSTALL.md#host-support)
-[![Release](https://img.shields.io/badge/release-v1.9.3-blue?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/badge/release-v1.9.4-blue?style=flat-square)](CHANGELOG.md)
 [![Upstream](https://img.shields.io/badge/upstream-diskOS%201.3.1-green?style=flat-square)](https://github.com/b0hemia/diskos)
 [![Firmware](https://img.shields.io/badge/stock%20firmware-V2.09%20%7C%20V2.28%20%7C%20V2.40%20%7C%20V2.57%20%7C%20V2.73-4E9A06?style=flat-square)](docs/INSTALL.md#requirements)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-8EAF93?style=flat-square)](LICENSE)
@@ -111,7 +111,7 @@ Preserves all upstream [b0hemia/diskos](https://github.com/b0hemia/diskos) v1.3.
 |:---:|:---:|:---:|:---:|
 | <img src="docs/tour/webui-player.png" width="160" alt="Web UI Player"><br><sub>Playback & volume</sub> | <img src="docs/tour/webui-queue.png" width="160" alt="Web UI Queue"><br><sub>Jump to any track</sub> | <img src="docs/tour/webui-files.png" width="160" alt="Web UI Files"><br><sub>Upload & browse music</sub> | <img src="docs/tour/webui-settings.png" width="160" alt="Web UI Settings"><br><sub>Audio & sleep timers</sub> |
 
-See the **[Web UI & Remote Control Guide](docs/WEBUI.md)** to get started, or read the full breakdown in **[Release Notes (v1.9.3)](docs/RELEASE_NOTES_1.9.3.md)** and **[CHANGELOG.md](CHANGELOG.md)**.
+See the **[Web UI & Remote Control Guide](docs/WEBUI.md)** to get started, or read the full breakdown in **[Release Notes (v1.9.4)](docs/RELEASE_NOTES_1.9.4.md)** and **[CHANGELOG.md](CHANGELOG.md)**.
 
 ## Core Interface Screenshots
 
@@ -222,7 +222,7 @@ See **[Error Codes & Troubleshooting](docs/INSTALL.md#error-codes)** and **[RECO
 | [**Interface Tour**](docs/TOUR.md) | Tour of every screen, theme, gesture, and setting. |
 | [**Web UI & Remote Control**](docs/WEBUI.md) | Using the browser remote and wireless file manager. |
 | [**Privacy & Network Use**](docs/PRIVACY.md) | What connects to the network and what stays offline. |
-| [**Release Notes (v1.9.3)**](docs/RELEASE_NOTES_1.9.3.md) | Highlights and upgrade notes for the latest release. |
+| [**Release Notes (v1.9.4)**](docs/RELEASE_NOTES_1.9.4.md) | Highlights and upgrade notes for the latest release. |
 | [**Changelog**](CHANGELOG.md) | Complete version-by-version history. |
 | [**Emergency Recovery**](RECOVERY.txt) | Offline recovery checklist if a flash is interrupted. |
 
