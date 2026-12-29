@@ -22,14 +22,14 @@ diskOS **v1.9.4** focuses on **battery life, rendering efficiency, Bluetooth idl
 | **Wi-Fi (`wlan0`) PM** | `PM=0` (`0%` sleep) | **`PM=2`, `ret=50`** (`86.2%` sleep w/o SSH) | Fixed |
 | **BT `uart0` / `bthostwake` IRQs** | `11–30/s` / `6–13/s` | **`0.0 / s`** / **`0.0 / s`** | **−100%** |
 | **Splash software render** | `49 frames / 2415 ms` (`20.3 FPS`) | **`70–72 frames / 2437–2607 ms`** (`27.6–28.7 FPS`) | **+36–41% faster** |
-| **`mq_ui` binary size** | `8,524,008` B | **`8,228,252` B** | **−296 KB** *(−303 KB vs pre-flags)* |
+| **`mq_ui` binary size** | `8,524,008` B | **`8,225,996` B** | **−298 KB** *(−305 KB vs pre-flags)* |
 
 ---
 
 ## Highlights
 
-### 1. Wi-Fi Fast Power Save & `wifi_worker` Optimization
-* **Adaptive Fast PS (`ui/wifi.c`, `ui/wifi_logic.h`, `ui/tests/wifi_test.c`):** Enables `wl PM=2` once DHCP settles (≥ 5 s) while lit-idle or dark, using `pm2_sleep_ret` `200 ms` (lit/active) and `50 ms` (dark-idle), plus periodic `wl PM` drift checks. Removes unsupported `wl mpc 1`.
+### 1. Wi-Fi Fast Power Save, ARP Offload & `wifi_worker` Optimization
+* **Adaptive Fast PS & ARP Offload (`ui/wifi.c`, `ui/wifi_logic.h`, `ui/tests/wifi_test.c`):** Enables `wl PM=2` plus hardware ARP offload (`wl arpoe 1`, `wl arp_ol 0xf`) once DHCP settles (≥ 5 s) while lit-idle or dark, using `pm2_sleep_ret` `200 ms` (lit/active) and `50 ms` (dark-idle), with periodic `wl PM` / `wl arpoe` drift checks. Removes unsupported `wl mpc 1`.
 * **Eliminated `/proc` Scan Storms:** Adds a 1-file `wifi_proc_alive()` fast path in `wifi_worker_step()`, gates network-active state on WebUI/AirPlay/Cast, and stretches dark health/wait polling from `5 s` to `30 s`.
 
 ### 2. Bluetooth Stuck Discovery, D-Bus Churn & First-Try Auto-Route Fixes

@@ -1878,17 +1878,21 @@ static void wifi_pm_apply_state(int radio_up, int force_verify){
     if(want_pm < 0){ g_wifi_pm_mode = -1; g_wifi_sleep_ret = -1; return; }
     int want_ret = wifi_pm_sleep_ret_ms(want_pm, lit, net_active);
     if(force_verify && want_pm == g_wifi_pm_mode && want_ret == g_wifi_sleep_ret){
-        FILE *f = popen("wl PM 2>/dev/null", "r");
+        FILE *f = popen("wl PM 2>/dev/null; wl arpoe 2>/dev/null", "r");
         if(f){
-            char b[16] = {0};
-            if(fgets(b, sizeof b, f) && atoi(b) != want_pm) g_wifi_pm_mode = -1;
+            char b1[16] = {0}, b2[16] = {0};
+            if(fgets(b1, sizeof b1, f) && atoi(b1) != want_pm) g_wifi_pm_mode = -1;
+            else if(want_pm == 2 && fgets(b2, sizeof b2, f) && atoi(b2) != 1) g_wifi_pm_mode = -1;
             pclose(f);
         }
     }
     if(want_pm != g_wifi_pm_mode || (want_pm == 2 && want_ret != g_wifi_sleep_ret)){
-        char cmd[96];
+        char cmd[160];
         if(want_pm == 2)
-            snprintf(cmd, sizeof cmd, "wl PM 2 >/dev/null 2>&1; wl pm2_sleep_ret %d >/dev/null 2>&1", want_ret);
+            snprintf(cmd, sizeof cmd,
+                     "wl PM 2 >/dev/null 2>&1; wl pm2_sleep_ret %d >/dev/null 2>&1; "
+                     "wl arpoe 1 >/dev/null 2>&1; wl arp_ol 0xf >/dev/null 2>&1",
+                     want_ret);
         else
             snprintf(cmd, sizeof cmd, "wl PM %d >/dev/null 2>&1", want_pm);
         system(cmd);
