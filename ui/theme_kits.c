@@ -1045,7 +1045,6 @@ static void term_qs(const qs_parts_t *p){
             lv_obj_set_style_text_font(p->cap[i], TF(UI_16), 0);
         }
     }
-    if(p->conn_bar) lv_obj_align(p->conn_bar, LV_ALIGN_TOP_MID, 0, y + p->n * 32 + 4);
     if(p->bright){ lv_obj_set_style_radius(p->bright, 0, 0); lv_obj_set_style_radius(p->bright, 0, LV_PART_INDICATOR); }
 }
 static void term_qs_tile(lv_obj_t *c, lv_obj_t *g, lv_obj_t *cap, int on, int toggle){
