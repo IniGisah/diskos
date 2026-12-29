@@ -26,6 +26,9 @@
 #include <sys/time.h>
 #include <net/if.h>
 #include <sys/prctl.h>
+#ifdef __mips__
+#include <sys/personality.h>
+#endif
 #include <poll.h>
 #include "sqlite3.h"
 #include "lvgl/lvgl.h"
@@ -6264,6 +6267,18 @@ int main(int argc, char **argv){
             alarm(45);                      /* exec failed: we keep running, so re-arm */
         }
     }
+#ifdef __mips__
+    /* Linux 4.4 MIPS mips_dsemul() writes an FPU branch delay-slot trampoline at
+     * sp - 16 on the calling thread's stack (fixed in Linux 4.8 with a dedicated VMA).
+     * With PT_GNU_STACK=RWE, binfmt_elf leaves READ_IMPLIES_EXEC unset, so musl
+     * pthread_create() maps worker stacks rw-p and any pthread executing an FP branch
+     * delay slot (including in libm/libc) faults with SIGSEGV at pc == sp - 16.
+     * Enable READ_IMPLIES_EXEC before creating any threads so worker stacks are rwxp. */
+    {
+        int p = personality(0xffffffffUL);
+        if(p >= 0) (void)personality((unsigned long)p | READ_IMPLIES_EXEC);
+    }
+#endif
     /* Boot-default UI + Vol-Up override: CONSUME the boot's one decision, never re-sample it.
      * S96diskos_select read /usr/data/boot_default_stock and the Vol-Up pin once, before any diskOS code
      * ran, and wrote exactly "diskos" or "stock" to /tmp/.diskos_boot_select (tmpfs: this boot only).
