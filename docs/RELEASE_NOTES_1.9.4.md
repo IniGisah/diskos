@@ -22,7 +22,7 @@ diskOS **v1.9.4** focuses on **battery life, rendering efficiency, Bluetooth idl
 | **Wi-Fi (`wlan0`) PM** | `PM=0` (`0%` sleep) | **`PM=2`, `ret=50`** (`86.2%` sleep w/o SSH) | Fixed |
 | **BT `uart0` / `bthostwake` IRQs** | `11–30/s` / `6–13/s` | **`0.0 / s`** / **`0.0 / s`** | **−100%** |
 | **Splash software render** | `49 frames / 2415 ms` (`20.3 FPS`) | **`70–72 frames / 2437–2607 ms`** (`27.6–28.7 FPS`) | **+36–41% faster** |
-| **`mq_ui` binary size** | `8,524,008` B | **`8,227,620` B** | **−296 KB** *(−303 KB vs pre-flags)* |
+| **`mq_ui` binary size** | `8,524,008` B | **`8,227,768` B** | **−296 KB** *(−303 KB vs pre-flags)* |
 
 ---
 
@@ -48,7 +48,8 @@ diskOS **v1.9.4** focuses on **battery life, rendering efficiency, Bluetooth idl
 ### 5. Rootfs `fiio_init.sh` Polling Reduction
 * **2 Hz `fiio_init.sh` Wait Loop (`diskos_installer/imagebuild.py`, `tests/test_image_edits.py`):** Patches V2.73 `wait_for_app_request()` to sleep `usleep 500000` (decrementing by 5) when `checks_left >= 5`, reducing idle shell polling from `10 Hz` to `2 Hz` with `<= 500 ms` app launch latency *(applies on next USB rootfs flash)*.
 
-### 6. Cold-Boot Startup Fixes & Documentation (since v1.9.3)
+### 6. Cold-Boot Startup Fixes, Linux 4.4 MIPS Pthread FPU Fix & Documentation (since v1.9.3)
+* **Linux 4.4 MIPS Pthread FPU Delay-Slot Fix (`ui/main.c`):** Fixes a cold-boot `SIGSEGV` (`pc = addr = sp - 16`) that blanked the boot splash on `coldplug_thread` (and affected FP branch delay slots on any musl pthread, including in `libm`/`libc`). Calling `personality(p | READ_IMPLIES_EXEC)` under `#ifdef __mips__` before creating threads makes worker stacks `rwxp` for kernel 4.4.94's `mips_dsemul()` trampoline, keeping `-march=mips32r2` and software-draw `-O2` intact.
 * **Cold-Boot Player Warning, RTC & Faster Startup (`600c93c` — `ui/charger_i2c.c`, `ui/main.c`, `ui/power.c`, `ui/settings.c`):** Eliminates the cold-boot `"Player didn't respond"` warning by gating `charger_tick()` IPC sync on `ipc_confirmed_snapshot()` with `ipc_send_automatic()` (and probe-only in `charger_cleanup()`), deferring `CHARGE_PROTECT` clearing via `charge_protect_takeover()` in `power_tick()` instead of synchronous `power_apply_charge(0)` before `ipc_start()`, and suppressing sticky error toasts while the boot splash is active. Loads `/dev/rtc0` directly via `RTC_RD_TIME` before `theme_init()` so Auto appearance picks the right light/dark variant on cold boot (with `hwclock_load_async()` fallback), removes redundant pre-splash render and shell spawns, defers `.m4b` book migration, speeds up cold-boot `0202` probes to `250 ms` (stopping on first RX), and guards the `LIGHT_LEVEL` SQL update.
 * **README & Tour Refresh (`8958d2b`, `f6ffbd1` — `README.md`, `docs/TOUR.md`, `docs/tour/*.png`):** Reworked `README.md` for end-user readability, updated `docs/TOUR.md`, refreshed `apps.png`, `battery-dial.png`, `equalizer.png`, and `quick-settings.png`, and added `autoeq-settings.png`, `bt-tx-lhdc.png`, and `home-custom-wallpaper.png`.
 
