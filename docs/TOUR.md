@@ -22,6 +22,7 @@ Home shows the time, date, battery, live headphone jack badge (`3.5` or `4.4` wh
 <table>
 <tr>
 <td align="center" valign="top" width="33%"><img src="tour/home.png" width="220" alt="Home"><br><sub>Home with a playing song</sub></td>
+<td align="center" valign="top" width="33%"><img src="tour/home-custom-wallpaper.png" width="220" alt="Home with custom wallpaper"><br><sub>Custom Home wallpaper</sub></td>
 </tr>
 </table>
 
@@ -43,7 +44,7 @@ Wi-Fi, Bluetooth, EQ, Search, Rescan, and Source are the initial tiles. The othe
 
 <table>
 <tr>
-<td align="center" valign="top" width="33%"><img src="tour/quick-settings.png" width="220" alt="Quick Settings"><br><sub>Initial drawer</sub></td>
+<td align="center" valign="top" width="33%"><img src="tour/quick-settings.png" width="220" alt="Quick Settings"><br><sub>Live Wi-Fi/BT status & Mode tile</sub></td>
 <td align="center" valign="top" width="33%"><img src="tour/quick-settings-picker.png" width="220" alt="Tile picker"><br><sub>Available tile switches</sub></td>
 </tr>
 </table>
@@ -172,7 +173,8 @@ The Equalizer row offers Off, Jazz, Rock, R&B, Hip-Hop, Pop, Dance, Classical, R
 
 <table>
 <tr>
-<td align="center" valign="top" width="33%"><img src="tour/equalizer.png" width="220" alt="Equalizer"><br><sub>Ten-band editor</sub></td>
+<td align="center" valign="top" width="33%"><img src="tour/equalizer.png" width="220" alt="Equalizer"><br><sub>Custom EQ & AutoEQ preview</sub></td>
+<td align="center" valign="top" width="33%"><img src="tour/autoeq-settings.png" width="220" alt="Audio Equalizer settings"><br><sub>Import AutoEQ & Per-Device EQ</sub></td>
 </tr>
 </table>
 
@@ -338,6 +340,12 @@ In **Bluetooth Receiving Mode**, the screen adapts dynamically:
 | Device name | The Disc's network name (letters, digits and hyphens, up to 32 characters, starting and ending with a letter or digit) and the name Beam shows to receivers. Applies after a restart; needs a full flash of 1.2.2 or later. Reset this name returns to the stock default. |
 | Bluetooth name | The name other Bluetooth devices see (printable ASCII, up to 32 characters and nine words). Reset this name returns to SNOWSKY DISC. A pending change applies when Bluetooth is available. |
 | Audio Source | Open Local Playback, Bluetooth Receiving, AirPlay Receiving (V2.40 and V2.57), USB DAC, or USB Storage. Local Playback is the usual music mode. |
+
+<table>
+<tr>
+<td align="center" valign="top" width="33%"><img src="tour/bt-tx-lhdc.png" width="220" alt="Bluetooth TX active with LHDC-V5 and 1% battery"><br><sub>LHDC-V5 TX & 1% headphone battery</sub></td>
+</tr>
+</table>
 
 ### Settings: Display
 
@@ -537,7 +545,7 @@ With Weather on Home enabled, tap the glance to open Weather. "Weather unavailab
 
 <table>
 <tr>
-<td align="center" valign="top" width="20%"><img src="tour/apps.png" width="160" alt="Apps"><br><sub>Built-in app tiles</sub></td>
+<td align="center" valign="top" width="20%"><img src="tour/apps.png" width="160" alt="Apps"><br><sub>Built-in & custom-icon apps</sub></td>
 <td align="center" valign="top" width="20%"><img src="tour/webserver-device.png" width="160" alt="Web Server on device"><br><sub>On-device Web Server</sub></td>
 <td align="center" valign="top" width="20%"><img src="tour/battery-dial.png" width="160" alt="Battery Dial"><br><sub>24-hour circular dial</sub></td>
 <td align="center" valign="top" width="20%"><img src="tour/lastfm.png" width="160" alt="Last.fm"><br><sub>Scrobbling setup</sub></td>
