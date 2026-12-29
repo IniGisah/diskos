@@ -3727,11 +3727,19 @@ static void hwclock_save_tick(lv_timer_t *t){
 
 /* Fast in-process RTC load before theme_init() so Auto appearance sees the real local
  * hour on cold boot without waiting up to ~1s for busybox `hwclock -s` tick alignment.
- * This firmware keeps the RTC in LOCAL time (see settings.c tz_install), so convert via
- * mktime() with tm_isdst=-1. Returns 1 if the system clock is valid/loaded, 0 to fall
- * back to hwclock_load_async(). */
+ * This firmware keeps /dev/rtc0 in LOCAL time (see settings.c tz_install), while kernel
+ * CONFIG_RTC_HCTOSYS loads it as UTC at boot (and S01time_correct forces >= 2026 if unset),
+ * so time(NULL) >= 1600000000 does NOT mean the clock is already converted. Track a tmpfs
+ * marker so we convert once per boot via tzset()+mktime() (and set kernel sys_tz), while
+ * later UI launches in the same boot never step an NTP-corrected clock back to the RTC.
+ * Returns 1 if the system clock is valid/loaded, 0 to fall back to hwclock_load_async(). */
+#define RTC_LOADED_MARKER "/tmp/.diskos_rtc_loaded"
+static void rtc_mark_loaded(void){
+    int mf = open(RTC_LOADED_MARKER, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    if(mf >= 0) close(mf);
+}
 static int rtc_load_fast(void){
-    if(time(NULL) >= 1600000000) return 1;
+    if(access(RTC_LOADED_MARKER, F_OK) == 0 && time(NULL) >= 1600000000) return 1;
     int fd = open("/dev/rtc0", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if(fd < 0) fd = open("/dev/rtc", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if(fd < 0) return 0;
@@ -3749,10 +3757,16 @@ static int rtc_load_fast(void){
     tm.tm_mon   = rt.tm_mon;
     tm.tm_year  = rt.tm_year;
     tm.tm_isdst = -1;
+    tzset();
     time_t t = mktime(&tm);
     if(t < 1600000000) return 0;
     struct timeval tv = { .tv_sec = t, .tv_usec = 0 };
-    return settimeofday(&tv, NULL) == 0 ? 1 : 0;
+    struct timezone tz = { .tz_minuteswest = -(int)(tm.tm_gmtoff / 60), .tz_dsttime = 0 };
+    if(settimeofday(&tv, &tz) != 0) return 0;
+    rtc_mark_loaded();
+    fprintf(stderr, "rtc_load_fast: loaded epoch=%ld tz_minwest=%d\n", (long)t, tz.tz_minuteswest);
+    fflush(stderr);
+    return 1;
 }
 
 #define RTC_LOAD_TIMEOUT_MS 6000
@@ -3763,7 +3777,7 @@ static void rtc_load_poll(lv_timer_t *t){
     int status = 0;
     pid_t w = waitpid(g_rtc_load_pid, &status, WNOHANG);
     if(w == g_rtc_load_pid){
-        if(WIFEXITED(status) && WEXITSTATUS(status) == 0) clock_tick(NULL);
+        if(WIFEXITED(status) && WEXITSTATUS(status) == 0){ rtc_mark_loaded(); clock_tick(NULL); }
         goto done;
     }
     if(w < 0 && errno == ECHILD) goto done;

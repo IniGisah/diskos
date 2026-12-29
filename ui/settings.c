@@ -454,6 +454,7 @@ static int tz_install(const char *zone){
         if(on) tz_write(obuf, on);                     /* back to the zone the RTC still matches */
         return -1;
     }
+    unlink("/tmp/.diskos_rtc_loaded");                 /* refresh kernel sys_tz on the following reload */
     return 0;
 }
 static void apply_timezone(int v){

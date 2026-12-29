@@ -107,6 +107,27 @@ int main(void){
     long_multi[207] = 0;
     CHECK(genre_fit(out, long_multi) == 0 && strlen(out) == 120, "long multi truncates on token boundary");
 
+    /* 3. local-RTC to UTC conversion and kernel tz_minuteswest (ui/main.c rtc_load_fast) */
+    time_t utc_ref = utc_time(2026, 12, 29, 15, 6);
+    struct tm rt;
+    memset(&rt, 0, sizeof rt);
+    rt.tm_year = 2026 - 1900; rt.tm_mon = 12 - 1; rt.tm_mday = 29;
+    rt.tm_hour = 15; rt.tm_min = 6; rt.tm_sec = 0; rt.tm_isdst = -1;
+
+    setenv("TZ", "WIB-7", 1); tzset();
+    struct tm wib = rt;
+    time_t t_wib = mktime(&wib);
+    CHECK(t_wib == utc_ref - 25200, "WIB-7 15:06 local is 08:06 UTC (-25200s vs UTC)");
+    CHECK(-(int)(wib.tm_gmtoff / 60) == -420, "WIB-7 tz_minuteswest is -420");
+
+    setenv("TZ", "EST5", 1); tzset();
+    struct tm est = rt;
+    time_t t_est = mktime(&est);
+    CHECK(t_est == utc_ref + 18000, "EST5 15:06 local is 20:06 UTC (+18000s vs UTC)");
+    CHECK(-(int)(est.tm_gmtoff / 60) == 300, "EST5 tz_minuteswest is +300");
+
+    setenv("TZ", "UTC", 1); tzset();
+
     if(fails){ printf("v130_test: %d FAIL\n", fails); return 1; }
     printf("v130_test: PASS\n");
     return 0;
