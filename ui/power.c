@@ -383,6 +383,20 @@ static void idle_takeover(void){
     if(sps != was) cfg_set_int("stock_power_save", sps);
     if(r == 1){ g_take_ok = 1; power_idle_reset(); }
 }
+static void charge_protect_takeover(void){
+    static unsigned g_cp_gen;
+    static int g_cp_gen_set, g_cp_done;
+    if(cfg_get_int("charge_limit_pct", 0) <= 0) return;
+    unsigned gen;
+    if(!ipc_confirmed_snapshot(&gen)) return;
+    if(!g_cp_gen_set || gen != g_cp_gen){
+        g_cp_gen = gen;
+        g_cp_gen_set = 1;
+        g_cp_done = 0;
+    }
+    if(g_cp_done) return;
+    if(ipc_send_automatic("0808000C0000", gen) == 0) g_cp_done = 1;
+}
 static int idle_request(void){
     /* A USB session may have started since the periodic observation. */
     int mode = ui_detect_source_mode();
@@ -402,12 +416,9 @@ void power_startup_mirror(void){
     if(cfg_get_int("charge_limit_pct", -1) < 0){
         if(cfg_get_int("charge_protect", 0) == 1){
             cfg_set_int("charge_limit_pct", 4);   /* 80% index */
-            power_apply_charge(0);                /* SGM41513 I2C limit owns charging now */
         } else {
             cfg_set_int("charge_limit_pct", 0);
         }
-    } else if(cfg_get_int("charge_limit_pct", 0) > 0){
-        power_apply_charge(0);
     }
     charger_reload_cfg();
 }
@@ -730,7 +741,7 @@ void power_tick(uint32_t last_input_ms, int playing){
     }
     if(have_last && now - last < 5000u) return;
     last = now; have_last = 1;
-    if(power_supported()) idle_takeover();
+    if(power_supported()){ idle_takeover(); charge_protect_takeover(); }
     check_low_battery();
     int t = 0, have_t = (read_temp_tenths(&t) == 0);
     charger_tick(read_capacity(), have_t ? t : 0);

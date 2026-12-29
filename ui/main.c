@@ -22,6 +22,8 @@
 #include <glob.h>
 #include <dirent.h>      /* mkdir() for the SD mount point */
 #include <linux/input.h>   /* EVIOCGKEY / KEY_MAX for the boot-time Vol-Up override */
+#include <linux/rtc.h>
+#include <sys/time.h>
 #include <net/if.h>
 #include <sys/prctl.h>
 #include <poll.h>
@@ -2507,6 +2509,7 @@ static int books_ensure_migrated(void){
  * player's music queue for the whole session. Idempotent, so re-running once the lock clears is safe. */
 static void migrate_books_retry_cb(lv_timer_t *t){
     if(books_ensure_migrated()) lv_timer_del(t);   /* 1 = clean or committed -> done */
+    else lv_timer_set_period(t, 3000);
 }
 /* Port playlists on upgrade (e.g. a pre-1.2.0 diskOS library on V2.57): stock's player creates its own playlist index
  * (placeholder names "custom list <id>", missing later diskOS playlists) when it first starts, possibly after the UI. So
@@ -3317,7 +3320,7 @@ static void app_run(const char *exec){
 /* one-shot: re-request the player's current-track metadata shortly after launch,
  * in case the player wasn't ready when we sent the first 0202 at startup. */
 static void state_sync_retry_cb(lv_timer_t *t){
-    (void)t;
+    if(ipc_rx_frames() > 0){ lv_timer_del(t); return; }
     ipc_send_probe("02020008");   /* silent: a miss during the connect race must not toast */
 }
 
@@ -3712,6 +3715,83 @@ static void hwclock_save_tick(lv_timer_t *t){
         kill(pid, SIGKILL);
         if(waitpid(pid, NULL, WNOHANG) != pid) defer_reap_add(pid);
         g_rtc_pid = 0;
+    }
+}
+
+/* Fast in-process RTC load before theme_init() so Auto appearance sees the real local
+ * hour on cold boot without waiting up to ~1s for busybox `hwclock -s` tick alignment.
+ * This firmware keeps the RTC in LOCAL time (see settings.c tz_install), so convert via
+ * mktime() with tm_isdst=-1. Returns 1 if the system clock is valid/loaded, 0 to fall
+ * back to hwclock_load_async(). */
+static int rtc_load_fast(void){
+    if(time(NULL) >= 1600000000) return 1;
+    int fd = open("/dev/rtc0", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if(fd < 0) fd = open("/dev/rtc", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if(fd < 0) return 0;
+    struct rtc_time rt;
+    memset(&rt, 0, sizeof rt);
+    int rc = ioctl(fd, RTC_RD_TIME, &rt);
+    close(fd);
+    if(rc != 0) return 0;
+    struct tm tm;
+    memset(&tm, 0, sizeof tm);
+    tm.tm_sec   = rt.tm_sec;
+    tm.tm_min   = rt.tm_min;
+    tm.tm_hour  = rt.tm_hour;
+    tm.tm_mday  = rt.tm_mday;
+    tm.tm_mon   = rt.tm_mon;
+    tm.tm_year  = rt.tm_year;
+    tm.tm_isdst = -1;
+    time_t t = mktime(&tm);
+    if(t < 1600000000) return 0;
+    struct timeval tv = { .tv_sec = t, .tv_usec = 0 };
+    return settimeofday(&tv, NULL) == 0 ? 1 : 0;
+}
+
+#define RTC_LOAD_TIMEOUT_MS 6000
+static pid_t g_rtc_load_pid;         /* in-flight `hwclock -s` child, 0 = none */
+static int g_rtc_load_grouped;       /* its process group was verified to exist */
+static uint32_t g_rtc_load_t0;       /* lv_tick when it started */
+static void rtc_load_poll(lv_timer_t *t){
+    int status = 0;
+    pid_t w = waitpid(g_rtc_load_pid, &status, WNOHANG);
+    if(w == g_rtc_load_pid){
+        if(WIFEXITED(status) && WEXITSTATUS(status) == 0) clock_tick(NULL);
+        goto done;
+    }
+    if(w < 0 && errno == ECHILD) goto done;
+    if(lv_tick_elaps(g_rtc_load_t0) < RTC_LOAD_TIMEOUT_MS) return;
+    if(g_rtc_load_grouped) kill(-g_rtc_load_pid, SIGKILL);
+    kill(g_rtc_load_pid, SIGKILL);
+    if(waitpid(g_rtc_load_pid, &status, WNOHANG) != g_rtc_load_pid) defer_reap_add(g_rtc_load_pid);
+    fprintf(stderr, "rtc load: timed out after %d ms, killed\n", RTC_LOAD_TIMEOUT_MS);
+done:
+    g_rtc_load_pid = 0;
+    lv_timer_del(t);
+}
+static void hwclock_load_async(void){
+    if(g_rtc_load_pid) return;
+    defer_reap_sweep();
+    if(!defer_reap_has_slot()) return;
+    pid_t pid = fork();
+    if(pid < 0) return;
+    if(pid == 0){
+        setpgid(0, 0);
+        for(int fd = 3; fd < 256; fd++) close(fd);
+        int nul = open("/dev/null", O_RDWR);
+        if(nul >= 0){ dup2(nul, 0); if(nul > 2) close(nul); }
+        char *a[] = { "hwclock", "-s", NULL };
+        execvp(a[0], a);
+        _exit(127);
+    }
+    g_rtc_load_grouped = (setpgid(pid, pid) == 0 || (errno == EACCES && getpgid(pid) == pid));
+    g_rtc_load_pid = pid;
+    g_rtc_load_t0 = lv_tick_get();
+    if(!lv_timer_create(rtc_load_poll, 100, NULL)){
+        if(g_rtc_load_grouped) kill(-pid, SIGKILL);
+        kill(pid, SIGKILL);
+        if(waitpid(pid, NULL, WNOHANG) != pid) defer_reap_add(pid);
+        g_rtc_load_pid = 0;
     }
 }
 
@@ -6218,7 +6298,7 @@ int main(int argc, char **argv){
     signal(SIGPIPE, SIG_IGN);
     /* Ensure custom bluealsa wrapper is active if present in /usr/data */
     if(access("/usr/data/bluealsa", X_OK) == 0 && access("/opt/diskos/bin/bluealsa", F_OK) == 0){
-        system("mount -o bind /usr/data/bluealsa /opt/diskos/bin/bluealsa 2>/dev/null");
+        (void)mount("/usr/data/bluealsa", "/opt/diskos/bin/bluealsa", NULL, MS_BIND, NULL);
     }
     /* Boot-hang backstop: if we don't reach the main loop + first paint within
      * BOOT_DEADLINE_S, SIGALRM _exit()s us so fiio_init respawns a fresh mq_ui
@@ -6252,7 +6332,8 @@ int main(int argc, char **argv){
     /* Start the SSH server at boot (if installed) so a wedged USB serial can never
      * strand dev access again: dropbear listens once wlan0 gets an address. Harmless
      * if /usr/data/sshd isn't present; start-ssh.sh no-ops if already running. */
-    system("[ -x /usr/data/sshd/start-ssh.sh ] && /usr/data/sshd/start-ssh.sh >/dev/null 2>&1 &");
+    if(access("/usr/data/sshd/start-ssh.sh", X_OK) == 0)
+        system("/usr/data/sshd/start-ssh.sh >/dev/null 2>&1 &");
     (void)fw_os_ver();  /* populate fwcaps' static cache on THIS (main) thread before coldplug_start()
                          * creates the worker - pthread_create is a memory barrier, so the worker reads
                          * the already-initialised cache (no first-init data race between the threads). */
@@ -6271,6 +6352,7 @@ int main(int argc, char **argv){
     cfg_load();
     (void)route_state_restore();  /* restore the live player's route before BT-off/disconnect handlers run */
     fontft_init();
+    int rtc_loaded = rtc_load_fast();
     theme_init();   /* the palette for this run: before any screen is built */
     swipe_thresh_load();
     int boot_br = read_int_file("/sys/class/backlight/backlight/brightness");   /* the player's value before ours */
@@ -6302,8 +6384,7 @@ int main(int argc, char **argv){
     home_set_settings_click_cb(go_settings);
     library_set_song_click_cb(on_song_play);   /* tap a song -> play it */
     search_set_song_click_cb(on_search_play);   /* search result -> play in all-songs scope (no stale drill ctx) */
-    { char *a[] = { "hwclock", "-s", NULL };
-      run_bounded(a, 6000); }                    /* load system clock from RTC; bounded so a busy I2C/RTC can't wedge boot */
+    if(!rtc_loaded) hwclock_load_async();        /* fallback if direct /dev/rtc0 read failed */
     lv_timer_create(hwclock_save_tick, 300000, NULL); /* write system time back to the RTC every 5 min */
     g_t_clock = lv_timer_create(clock_tick, 10000, NULL);   /* refresh wall clock every 10s */
     g_t_book=lv_timer_create(book_tick, 400, NULL);   /* drive the audiobook session: confirm load, resume, checkpoint */
@@ -6319,8 +6400,7 @@ int main(int argc, char **argv){
     lv_timer_create(lastfm_tick, 1000, NULL);            /* watch play-state + drive scrobbles */
     /* Scanner completion is delivered from its durable mailbox. */
 
-    if(!books_ensure_migrated())                         /* move any .m4b left in SONG out to BOOKS (upgrade / no-rescan devices) so books never sit in the music queue */
-        lv_timer_create(migrate_books_retry_cb, 3000, NULL);   /* failed (transient reader lock) -> retry off the main loop until it succeeds */
+    lv_timer_create(migrate_books_retry_cb, 500, NULL);  /* defer .m4b migration off pre-splash init; backs off to 3s on transient lock */
     lv_timer_create(playlist_port_cb, 5000, NULL);       /* bring pre-1.2.0 / stock-migrated playlists into agreement (see playlist_port_cb) */
     lv_timer_create(sd_features_gate_cb, 500, NULL);     /* start SD-backed features only on a positive launcher verdict */
     g_t_art = lv_timer_create(ui_art_poll, 120, NULL); lv_timer_pause(g_t_art);    /* apply finished album-art decode (worker thread) */
@@ -6347,10 +6427,11 @@ int main(int argc, char **argv){
      * Sent once now (player already running in our launch) plus a one-shot retry
      * to cover the boot case where the player comes up slightly after the UI. */
     ipc_send_probe("02020008");   /* silent: pre-connect miss must not toast "Player didn't respond" */
-    /* Retry a few times: at cold boot the player's /player queue appears a few
-     * seconds after we start, so a single retry can miss it. */
-    lv_timer_t *sync_t = lv_timer_create(state_sync_retry_cb, 2000, NULL);
-    lv_timer_set_repeat_count(sync_t, 5);   /* 2,4,6,8,10s then auto-deletes */
+    /* Retry quickly while the player starts: at cold boot /player appears a couple
+     * of seconds after we start, and stopping on the first RX frame lets the splash
+     * open onto Home without waiting for a slow 2s poll interval. */
+    lv_timer_t *sync_t = lv_timer_create(state_sync_retry_cb, 250, NULL);
+    lv_timer_set_repeat_count(sync_t, 40);  /* up to 10s, deletes early once ipc_rx_frames() > 0 */
     lv_timer_create(ipc_health_cb, 30000, NULL);   /* keep IPC warm + self-heal a player restart */
     /* Custom-still completion and IPC frames notify the owner. */
 
@@ -6416,8 +6497,9 @@ int main(int argc, char **argv){
      * only copies widget-dirty areas, so background regions would show stale splash pixels
      * until the next full transition. Invalidating the whole active screen marks the entire
      * 360x360 dirty -> fb_pan copies the full frame -> clean screen from the first frame. */
+    int theme_reload = getenv("DISKOS_THEME_RELOAD") != NULL;
     lv_obj_invalidate(lv_screen_active());
-    lv_refr_now(NULL);
+    if(theme_reload) lv_refr_now(NULL);
     if(argc>1 && !strcmp(argv[1],"wifi")) wifi_open();   /* deep-link: open Wi-Fi + scan */
     if(argc>1 && !strcmp(argv[1],"bt"))   bt_open();     /* deep-link: open Bluetooth + scan */
     if(argc>1 && !strcmp(argv[1],"lyrics")) lyrics_open(); /* deep-link: load + show lyrics */
@@ -6459,7 +6541,7 @@ int main(int argc, char **argv){
     g_t_storage = lv_timer_create(storage_tick, 100, NULL);
     { void system_ota_health_init(void); system_ota_health_init();
       void system_ota_auto_init(void); system_ota_auto_init(); }   /* system.c: proves a trial OTA build healthy after 15 s */
-    if(getenv("DISKOS_THEME_RELOAD")) unsetenv("DISKOS_THEME_RELOAD");   /* a theme re-launch: no boot splash */
+    if(theme_reload) unsetenv("DISKOS_THEME_RELOAD");   /* a theme re-launch: no boot splash */
     else splash_start();
     /* Init is complete. Force the FIRST FRAME to actually paint (lv_refr_now flushes
      * synchronously on this fb), then disarm the boot watchdog - a painted frame, not
@@ -6688,7 +6770,7 @@ int main(int argc, char **argv){
 
         /* surface silent failures (sticky flags persist until the screen is on, so a
          * failure during screen-off is shown on wake rather than lost). */
-        if(bl_state != 2){
+        if(bl_state != 2 && !splash_active()){
             /* one toast per tick - toast.c shows only one at a time, so an `if/if`
              * would let the 2nd clobber the 1st. else-if leaves the other flag set
              * to surface on the next tick (both are rare; the 1-tick stagger is unseen). */

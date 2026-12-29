@@ -780,8 +780,8 @@ static void sync_sysconfig_light_level(int v){
     if(v > 40) v = 40;
     sqlite3 *db = NULL;
     if(sqlite3_open_v2("/usr/data/fiio/db/sysconfig.db", &db, SQLITE_OPEN_READWRITE, NULL) == SQLITE_OK){
-        char sql[64];
-        snprintf(sql, sizeof sql, "UPDATE SYSCONFIG SET LIGHT_LEVEL=%d WHERE ID=1;", v);
+        char sql[96];
+        snprintf(sql, sizeof sql, "UPDATE SYSCONFIG SET LIGHT_LEVEL=%d WHERE ID=1 AND LIGHT_LEVEL IS NOT %d;", v, v);
         sqlite3_exec(db, sql, NULL, NULL, NULL);
         sqlite3_close(db);
     }

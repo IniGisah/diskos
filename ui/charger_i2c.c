@@ -249,8 +249,8 @@ void charger_tick(int cap, int temp_10c){
     charger_ipc_plan_t plan;
     charger_stock_ipc_plan(g_powered, boosting, want, g_cfg.reduced_ichg, g_last_cap, &plan);
 
-    if(ipc_ok){
-        unsigned gen = ipc_generation();
+    unsigned gen = 0;
+    if(ipc_ok && ipc_confirmed_snapshot(&gen)){
         if(!g_sent_gen_valid || gen != g_sent_gen){
             g_sent_gen = gen;
             g_sent_gen_valid = 1;
@@ -269,10 +269,10 @@ void charger_tick(int cap, int temp_10c){
         if(plan.charge_protect == 1){
             /* Entering slow charge: send 0818=1 FIRST so battery_thread never hits 0x20004929 */
             if(g_sent_pop != 1){
-                if(ipc_send_cmd("0818000C0001") == 0) g_sent_pop = 1;
+                if(ipc_send_automatic("0818000C0001", gen) == 0) g_sent_pop = 1;
             }
             if(g_sent_pop == 1 && g_sent_cp != 1){
-                if(ipc_send_cmd("0808000C0001") == 0){
+                if(ipc_send_automatic("0808000C0001", gen) == 0){
                     g_sent_cp = 1;
                     g_we_set_cp = 1;
                 }
@@ -280,14 +280,14 @@ void charger_tick(int cap, int temp_10c){
         } else {
             /* Clear 0808=0 FIRST (only if we set it), then apply 0818 */
             if(g_sent_cp == 1 || g_we_set_cp){
-                if(ipc_send_cmd("0808000C0000") == 0){
+                if(ipc_send_automatic("0808000C0000", gen) == 0){
                     g_sent_cp = 0;
                     g_we_set_cp = 0;
                 }
             }
             if(g_sent_pop != plan.pc_or_phone){
                 const char *cmd = plan.pc_or_phone ? "0818000C0001" : "0818000C0000";
-                if(ipc_send_cmd(cmd) == 0) g_sent_pop = plan.pc_or_phone;
+                if(ipc_send_automatic(cmd, gen) == 0) g_sent_pop = plan.pc_or_phone;
             }
         }
         g_suppress_aa1f = (plan.suppress_aa1f && g_sent_cp == 1 && g_sent_pop == 1) ? 1 : 0;
@@ -312,12 +312,13 @@ void charger_tick(int cap, int temp_10c){
 int charger_suppressing_aa1f(void){ return g_suppress_aa1f; }
 
 void charger_cleanup(void){
-    if(charger_ipc_supported()){
+    unsigned gen = 0;
+    if(charger_ipc_supported() && ipc_confirmed_snapshot(&gen)){
         if(g_we_set_cp || g_sent_cp == 1){
-            ipc_send_cmd("0808000C0000");
+            ipc_send_probe("0808000C0000");
         }
         if(g_sent_pop == 1){
-            ipc_send_cmd("0818000C0000");
+            ipc_send_probe("0818000C0000");
         }
     }
     g_sent_cp = 0;
