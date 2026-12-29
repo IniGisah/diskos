@@ -88,6 +88,7 @@ static inline const char *ipc_display_title(const track_state_t *st){
 #define VOL_MAX 120   /* device MAX_VOL (sysconfig); a714 VV is on this same 0..120 scale */
 
 int  ipc_start(void);                  /* open queues + start thread; 0=ok */
+void ipc_set_dark(int dark);           /* suppress UI_WAKE_IPC on routine a103 position ticks while dark */
 void ipc_get_state(track_state_t *out);
 /* Read-only complete A2 plus last accepted user toggle epoch and its A2 boundary.
  * Raw reply state 0=playing, 1=paused. Short replies carry have_track=0. */

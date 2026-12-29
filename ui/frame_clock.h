@@ -8,6 +8,8 @@
 void frame_clock_init(lv_display_t *display);
 void frame_clock_set_fps(int fps);
 int  frame_clock_get_fps(void);
+void frame_clock_set_power_state(int bl_state);
+void frame_clock_sync_rate(int64_t now);
 
 static inline double frame_clock_smooth_drag(double shown, double target, int64_t dt_us)
 {

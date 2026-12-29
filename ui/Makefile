@@ -17,10 +17,11 @@ CC    := $(CROSS)gcc
 REPRO_FLAGS := -ffile-prefix-map=$(APP)/= -ffile-prefix-map=$(LVGL)/=lvgl/ -ffile-prefix-map=$(NUI)/third_party/=third_party/
 # No fused multiply-add contraction: floating-point results stay exactly the same as the separate multiply and add
 # the code is written with (the MIPS32r2 target otherwise uses madd.s/madd.d).
+ARCH_FLAGS := -march=mips32r2
 FP_FLAGS := -ffp-contract=off
 CFLAGS := -Os -pipe -std=gnu11 -static -pthread -D_GNU_SOURCE -DLV_CONF_INCLUDE_SIMPLE \
   -ffunction-sections -fdata-sections \
-  -I$(APP) -I$(NUI) -I$(LVGL)/.. -Wall -MMD -MP $(REPRO_FLAGS) $(FP_FLAGS)
+  -I$(APP) -I$(NUI) -I$(LVGL)/.. -Wall -MMD -MP $(REPRO_FLAGS) $(ARCH_FLAGS) $(FP_FLAGS)
 # Device-test builds only: make clean && make EXTRA_CFLAGS=-DDISKOS_TEST_OUTPUTS (shows SPDIF Output + USB Audio)
 CFLAGS += $(EXTRA_CFLAGS)
 FT_SOURCE ?= $(if $(wildcard $(NUI)/third_party/freetype-2.13.3/include/ft2build.h),$(NUI)/third_party/freetype-2.13.3,$(DEP_OUT)/src/freetype-2.13.3)
@@ -46,8 +47,14 @@ LVGL_SRCS := $(sort $(shell find $(LVGL)/src -name "*.c"))   # sorted: find orde
 APP_SRCS  := $(APP)/main.c $(APP)/disc_touch.c $(APP)/frame_trace.c $(APP)/frame_clock.c $(APP)/motion.c $(APP)/touch_scroll.c $(APP)/webui.c $(APP)/modelock.c $(APP)/usage.c $(APP)/remote_discovery.c $(APP)/remote_browse.c $(APP)/audio_decode.c $(APP)/audio_convert.c $(APP)/audio_feed.c $(APP)/audio_timeline.c $(APP)/airplay_crypto.c $(APP)/airplay_tlv.c $(APP)/airplay_store.c $(APP)/airplay_pair.c $(APP)/airplay_rtsp.c $(APP)/airplay_rtp.c $(APP)/airplay_raop.c $(APP)/airplay_plist.c $(APP)/airplay_ipc.c $(APP)/airplay_session.c $(APP)/airplay_remote.c $(APP)/airplay_events.c $(APP)/airplay_mrp.c $(APP)/airplay_worker.c $(APP)/airplay_queue.c $(APP)/airplay_sender.c $(APP)/airplay_pin.c $(APP)/remote_tls.c $(APP)/cast_wire.c $(APP)/cast_messages.c $(APP)/cast_session.c $(APP)/cast_discovery.c $(APP)/cast_http.c $(APP)/cast_handoff.c $(APP)/cast_bridge.c $(APP)/cast_art.c $(APP)/cast_queue.c $(APP)/cast_ctl.c $(APP)/cast_ctlw.c $(APP)/cast_format.c $(APP)/cast_ui.c $(TLS_DIR)/cast/cast_channel.pb.c $(TLS_DIR)/nanopb-0.4.9.1/pb_encode.c $(TLS_DIR)/nanopb-0.4.9.1/pb_decode.c $(TLS_DIR)/nanopb-0.4.9.1/pb_common.c $(APP)/sdio.c $(APP)/fontft.c $(APP)/indic_faces.c $(APP)/indic_layout.c $(APP)/indic_rtl.c $(APP)/indic_viewport.c $(APP)/indic.c $(APP)/font_cjk_extra_16.c $(APP)/playstate.c $(APP)/playback.c $(APP)/fb_pan.c $(APP)/ipc.c $(APP)/receiver.c $(APP)/receiver_progress.c $(APP)/ui.c $(APP)/art.c $(APP)/screenmgr.c $(APP)/home.c $(APP)/library.c $(APP)/rowpool.c $(APP)/musicdb.c $(APP)/custom_saver_db.c $(APP)/custom_saver_apply.c $(APP)/custom_saver_picker.c $(APP)/custom_picker_ui.c $(APP)/custom_preview.c $(APP)/custom_saver_overlay.c $(APP)/settings.c $(APP)/power.c $(APP)/controls.c $(APP)/config.c $(APP)/anim.c $(APP)/search.c $(APP)/saver.c $(APP)/quicksettings.c $(APP)/songinfo.c $(APP)/npmenus.c $(APP)/eqcustom.c $(APP)/autoeq.c $(APP)/jack_detect.c $(APP)/apps.c $(APP)/thirdparty_apps.c $(APP)/custom_home_bg.c $(APP)/kbinput.c $(APP)/playlistview.c $(APP)/folderbrowser.c $(APP)/books.c $(APP)/upnext.c $(APP)/datetime.c $(APP)/i18n.c $(APP)/i18n_tables.c $(APP)/theme.c $(APP)/theme_kit.c $(APP)/theme_defs.c $(APP)/theme_kits.c $(APP)/theme_validate.c $(APP)/theme_store.c $(APP)/artcache.c $(APP)/artstore.c $(APP)/artmgr.c $(APP)/colorpick.c $(APP)/albumwall.c $(APP)/debug_ui.c $(APP)/modes.c $(APP)/wifi.c $(APP)/wifiscan.c $(APP)/bt.c $(APP)/bt_codec_observe.c $(APP)/bt_prepare.c $(APP)/weather.c $(APP)/lyrics.c $(APP)/netart.c $(APP)/toast.c $(APP)/lastfm.c $(APP)/lastfm_ui.c $(APP)/splash.c $(APP)/shutdown_anim.c $(APP)/md5.c $(APP)/scanner.c $(APP)/opustitle.c $(APP)/opustitle_worker.c $(APP)/system.c $(APP)/charger_i2c.c $(APP)/ota.c $(APP)/fwcaps.c $(APP)/font_icons_28.c $(APP)/font_icons_20.c $(APP)/font_weather16.c $(APP)/font_pl_12.c $(APP)/font_pl_22.c $(APP)/font_pl_24.c $(APP)/font_pl_28.c $(APP)/font_pl_32.c $(APP)/font_intl_14.c $(APP)/font_intl_16.c $(APP)/font_intl_18.c $(APP)/font_intl_20.c $(APP)/font_mono_14.c $(APP)/font_mono_16.c $(APP)/font_mono_18.c $(APP)/font_mono_20.c $(APP)/font_mono_24.c $(APP)/font_mono_bold_12.c $(APP)/font_dot_18.c $(APP)/font_dot_28.c $(APP)/font_bauh_bold_22.c $(APP)/font_bauh_bold_32.c $(APP)/font_bauh_clk_140.c $(APP)/font_bauh_clk_96.c $(APP)/font_bauh_ui_12.c $(APP)/font_bauh_ui_14.c $(APP)/font_bauh_ui_16.c $(APP)/font_bauh_ui_18.c $(APP)/font_bauh_ui_20.c $(APP)/font_bauh_ui_24.c $(APP)/font_blue_clk_56.c $(APP)/font_blue_sans_14.c $(APP)/font_blue_sans_16.c $(APP)/font_blue_sans_18.c $(APP)/font_blue_sans_20.c $(APP)/font_hifi_seg_20.c $(APP)/font_hifi_seg_64.c $(APP)/font_hifi_ui_12.c $(APP)/font_hifi_ui_14.c $(APP)/font_hifi_ui_16.c $(APP)/font_hifi_ui_18.c $(APP)/font_hifi_ui_20.c $(APP)/font_hifi_ui_24.c $(APP)/font_stone_clk_64.c $(APP)/font_stone_ui_12.c $(APP)/font_stone_ui_14.c $(APP)/font_stone_ui_16.c $(APP)/font_stone_ui_18.c $(APP)/font_stone_ui_20.c $(APP)/font_stone_ui_24.c $(APP)/font_term_clk_72.c $(APP)/font_term_ui_12.c $(APP)/font_term_ui_14.c $(APP)/font_term_ui_16.c $(APP)/font_term_ui_18.c $(APP)/font_term_ui_20.c $(APP)/font_term_ui_24.c $(APP)/font_zine_bold_16.c $(APP)/font_zine_bold_20.c $(APP)/font_zine_clk_50.c $(APP)/font_zine_glitch_26.c $(APP)/font_zine_ui_12.c $(APP)/font_zine_ui_14.c $(APP)/font_zine_ui_16.c $(APP)/font_zine_ui_18.c $(APP)/font_zine_ui_20.c $(APP)/font_zine_ui_24.c $(APP)/font_brand_disk_32.c $(APP)/font_brand_os_32.c $(APP)/bookmeta.c $(APP)/ota_policy.c $(APP)/procrun.c $(APP)/names.c $(APP)/btalias.c $(APP)/device_names.c $(APP)/device_names_ui.c $(APP)/names_reset.c $(APP)/radio_cfg.c $(APP)/radio_bt.c $(APP)/radio_wifi.c $(APP)/ui_dialog.c $(APP)/ui_wake.c $(APP)/file_observer.c $(APP)/radio_monitor.c $(APP)/bt_avrcp.c
 # bundled SQLite amalgamation (compiled in-process; replaces popen sqlite3 CLI)
 SQLITE_FLAGS := -Os -pipe -static -ffunction-sections -fdata-sections -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION \
-  -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DQS=0 -DSQLITE_OMIT_DEPRECATED $(REPRO_FLAGS) $(FP_FLAGS)
+  -DSQLITE_DEFAULT_MEMSTATUS=0 -DSQLITE_DQS=0 -DSQLITE_OMIT_DEPRECATED $(REPRO_FLAGS) $(ARCH_FLAGS) $(FP_FLAGS)
 OBJS := $(patsubst $(TLS_DIR)/%.o,$(DEP_OUT)/$(TLS_ARCH)/objects/%.o,$(LVGL_SRCS:.c=.o) $(APP_SRCS:.c=.o) $(APP)/sqlite3.o)
+
+LVGL_SW_DRAW_OBJS := $(patsubst $(LVGL)/%.c,$(LVGL)/%.o,$(filter $(LVGL)/src/draw/sw/%,$(LVGL_SRCS)))
+$(LVGL_SW_DRAW_OBJS) $(APP)/saver.o: CFLAGS += -O2
+ifneq ($(strip $(OBJECT_OUT)),)
+$(patsubst $(NUI)/%.c,$(OBJECT_OUT)/%.o,$(filter $(LVGL)/src/draw/sw/%,$(LVGL_SRCS)) $(APP)/saver.c): CFLAGS += -O2
+endif
 
 # Optional isolated objects for scratch builds of the same production target.
 ifneq ($(strip $(OBJECT_OUT)),)
@@ -180,14 +187,14 @@ mq_ui: $(SENDER_LIBS) $(OBJS) $(AUDIODEC_OBJ) $(ARTDEC_OBJ) $(HB_LIB) $(DEP_OUT)
 
 # Boot-selector probe (installed read-only at /opt/diskos/bin/diskos-bootprobe by the installer).
 diskos-bootprobe: $(APP)/tools/diskos_bootprobe.c
-	$(CC) -Os -static -Wall -Wextra -Werror $(FP_FLAGS) -o $@ $<
+	$(CC) -Os -static -Wall -Wextra -Werror $(ARCH_FLAGS) $(FP_FLAGS) -o $@ $<
 	$(CROSS)strip $@ || true
 	@md5sum $@
 
 # Artwork helper (installed read-only at /opt/diskos/bin/diskos-artdec): extracts + decodes covers in its own
 # process so no stock ffmpeg is needed (stock V2.57's ffmpeg has no image decoders). stb_image.h is vendored.
 diskos-artdec: $(APP)/tools/diskos_artdec.c $(APP)/tools/stb_image.h $(APP)/art_identity.h $(DEP_OUT)/$(TLS_ARCH)/libmbedcrypto.a
-	$(CC) -O2 -static -Wall -Wextra -Werror $(REPRO_FLAGS) $(FP_FLAGS) -I$(APP) $(TLS_FLAGS) -o $@ $< $(DEP_OUT)/$(TLS_ARCH)/libmbedcrypto.a -lm
+	$(CC) -O2 -static -Wall -Wextra -Werror $(REPRO_FLAGS) $(ARCH_FLAGS) $(FP_FLAGS) -I$(APP) $(TLS_FLAGS) -o $@ $< $(DEP_OUT)/$(TLS_ARCH)/libmbedcrypto.a -lm
 	$(CROSS)strip $@ || true
 	@md5sum $@
 # It also travels inside the signed mq_ui (owner decision 2026-11-09), like diskos-audiodec: an app update must bring

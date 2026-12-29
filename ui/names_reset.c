@@ -143,11 +143,16 @@ static void watch_open(watch *w){
         int nul=open("/dev/null",O_RDWR); if(nul<0 || dup2(nul,0)<0 || dup2(nul,2)<0) _exit(127); if(nul>2) close(nul);
         execlp("dbus-monitor","dbus-monitor","--system",
           "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.bluez'",
-          "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.ObjectManager'",
           "type='signal',sender='org.bluez',interface='org.freedesktop.DBus.Properties',path='/org/bluez/hci0'",(char *)NULL);
         _exit(127);
     }
     close(p[1]); if(pid<0){ close(p[0]); return; } w->pid=pid; w->fd=p[0];
+}
+static int buf_has(const char *buf, size_t len, const char *needle){
+    size_t nl=strlen(needle);
+    if(!nl || len<nl) return 0;
+    for(size_t i=0;i+nl<=len;i++) if(buf[i]==needle[0] && !memcmp(buf+i,needle,nl)) return 1;
+    return 0;
 }
 static int watch_hint(watch *w){
     if(w->fd<0) return 0;
@@ -155,7 +160,13 @@ static int watch_hint(watch *w){
     /* Coalesce a bounded batch. Large event bursts never monopolize the owner. */
     for(int i=0;i<16;i++){
         ssize_t n=read(w->fd,b,sizeof b);
-        if(n>0){ changed=1; continue; }
+        if(n>0){
+            if(buf_has(b,(size_t)n,"NameOwnerChanged") ||
+               buf_has(b,(size_t)n,"Alias") ||
+               buf_has(b,(size_t)n,"Powered") ||
+               buf_has(b,(size_t)n,"org.bluez.Adapter1")) changed=1;
+            continue;
+        }
         if(!n || (errno!=EAGAIN && errno!=EINTR)){ watch_close(w); changed=1; }
         break;
     }

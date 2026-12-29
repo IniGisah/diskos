@@ -706,11 +706,15 @@ void power_tick(uint32_t last_input_ms, int playing){
     int receiver_mode = ipc_player_mode();
     static uint32_t usb_last;
     static int usb_seen, observed_mode;
-    if(!usb_seen || now - usb_last >= 1000u){
+    int selected_mode = ui_get_source_mode();
+    uint32_t usb_interval = (!ui_screen_backlight_on() && observed_mode == 0 &&
+                             selected_mode == 0 && !ui_receiver_active()) ? 3000u : 1000u;
+    if(!usb_seen || now - usb_last >= usb_interval){
         usb_last = now; usb_seen = 1;
         observed_mode = ui_detect_source_mode();
+        usb_interval = (!ui_screen_backlight_on() && observed_mode == 0 &&
+                        selected_mode == 0 && !ui_receiver_active()) ? 3000u : 1000u;
     }
-    int selected_mode = ui_get_source_mode();
     /* Observed USB storage export or a bound DAC holds even after a UI restart.
      * Also hold during a selected USB transition or a607 UAC (wire mode 1;
      * COMMAND_MAP.md). UI 2 / wire 6 and 10 are Bluetooth / AirPlay receiving.
@@ -731,7 +735,7 @@ void power_tick(uint32_t last_input_ms, int playing){
             power_idle_tick(now, (uint32_t)power_idle_secs(cfg_get_int("idle_off_idx", 0)), power_idle_playing(playing), last_input_ms, idle_request);
     }
     /* The owning loop must not infer these deadlines from another poll. */
-    g_power_next=usb_last+1000u;
+    g_power_next=usb_last+usb_interval;
     uint32_t temperature=have_last && now-last<5000u ? last+5000u : now+5000u;
     if((int32_t)(temperature-g_power_next)<0)g_power_next=temperature;
     int secs=power_idle_secs(cfg_get_int("idle_off_idx",0));

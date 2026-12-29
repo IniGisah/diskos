@@ -81,6 +81,7 @@ static lv_obj_t   *g_grid;
 static lv_obj_t   *g_lhint = NULL, *g_lhint_lbl = NULL;
 static uint32_t    g_lhint_tick = 0;
 static char        g_lhint_ch = 0;
+static lv_timer_t *g_lhint_timer = NULL;
 static int         g_has_play_header = 0;
 static row_pool_t  g_rows;
 
@@ -512,8 +513,14 @@ static void fb_az_show(int on){
 
 static void fb_lhint_timer_cb(lv_timer_t *t){
     (void)t;
-    if(g_lhint && !lv_obj_has_flag(g_lhint, LV_OBJ_FLAG_HIDDEN) && lv_tick_elaps(g_lhint_tick) > 650)
+    if(!g_lhint || lv_obj_has_flag(g_lhint, LV_OBJ_FLAG_HIDDEN)){
+        if(g_lhint_timer) lv_timer_pause(g_lhint_timer);
+        return;
+    }
+    if(lv_tick_elaps(g_lhint_tick) > 650){
         lv_obj_add_flag(g_lhint, LV_OBJ_FLAG_HIDDEN);
+        if(g_lhint_timer) lv_timer_pause(g_lhint_timer);
+    }
 }
 
 void folderbrowser_scroll_letter_tick(void){
@@ -536,6 +543,7 @@ void folderbrowser_scroll_letter_tick(void){
         char b[2] = {c, 0};
         lv_label_set_text(g_lhint_lbl, b);
         lv_obj_remove_flag(g_lhint, LV_OBJ_FLAG_HIDDEN);
+        if(g_lhint_timer) lv_timer_resume(g_lhint_timer);
     }
 }
 
@@ -916,7 +924,10 @@ void folderbrowser_create(lv_obj_t *root){
     lv_obj_set_style_text_color(g_lhint_lbl, TC(TEXT_PRIMARY), 0);
     lv_label_set_text(g_lhint_lbl, "A");
     lv_obj_center(g_lhint_lbl);
-    lv_timer_create(fb_lhint_timer_cb, 150, NULL);
+    if(!g_lhint_timer){
+        g_lhint_timer = lv_timer_create(fb_lhint_timer_cb, 150, NULL);
+        if(g_lhint_timer) lv_timer_pause(g_lhint_timer);
+    }
 
     snprintf(g_dir, sizeof g_dir, "%s", FB_ROOT);   /* first content built on open() */
 }

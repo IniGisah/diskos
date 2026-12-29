@@ -161,18 +161,16 @@ static inline unsigned wifi_lease_sm_step(wifi_lease_sm_t *sm, const wifi_lease_
 
 /* Broadcom AP6212 / BCM43438 power-save policy:
  * Keep CAM (PM 0) whenever scanning, connecting, or DHCP is not yet settled for >= 5000ms.
- * During active Bluetooth audio on the shared AP6212 radio, keep PM 2 even while the screen
- * is lit to avoid periodic 1s audio dropouts. Otherwise enter PM 2 when dark and idle. */
+ * Once settled, use Fast PS (PM 2) both when awake & idle and when dark (or during BT audio)
+ * so the shared 2.4 GHz radio can sleep between beacons without hurting UI responsiveness. */
 static inline int wifi_pm_desired_bt(int radio_up, int screen_lit, int scanning,
                                      int conn_active, int lease_ready,
                                      uint32_t ready_age_ms, int bt_audio_active)
 {
+    (void)screen_lit;
+    (void)bt_audio_active;
     if (!radio_up) return -1;
     if (scanning || conn_active || !lease_ready || ready_age_ms < 5000u)
-        return 0;
-    if (bt_audio_active)
-        return 2;
-    if (screen_lit)
         return 0;
     return 2;
 }
@@ -182,6 +180,15 @@ static inline int wifi_pm_desired(int radio_up, int screen_lit, int scanning,
 {
     return wifi_pm_desired_bt(radio_up, screen_lit, scanning, conn_active,
                               lease_ready, ready_age_ms, 0);
+}
+
+/* Broadcom Fast PS return-to-sleep idle timeout (wl pm2_sleep_ret, ms):
+ * Use 50ms when dark and no WebUI/AirPlay/Cast session is active; 200ms otherwise. */
+static inline int wifi_pm_sleep_ret_ms(int pm, int screen_lit, int net_active)
+{
+    if (pm == 2 && !screen_lit && !net_active)
+        return 50;
+    return 200;
 }
 
 static inline int wifi_freq_to_channel(int freq_mhz)

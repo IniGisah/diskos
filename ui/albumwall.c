@@ -397,6 +397,7 @@ void albumwall_drag_begin(void){
     if(g_nalb <= 0) return;
     if(g_grid && !lv_obj_has_flag(g_grid, LV_OBJ_FLAG_HIDDEN)) return;
     if(g_lhint) lv_obj_add_flag(g_lhint, LV_OBJ_FLAG_HIDDEN);
+    if(g_lhint_timer) lv_timer_pause(g_lhint_timer);
     lv_anim_delete(&g_anim_tag, NULL);
     g_animating = 0;
     motion_cancel(&g_swipe_motion);
@@ -713,8 +714,14 @@ static void aw_az_btn_cb(lv_event_t *e){
 }
 static void aw_lhint_timer_cb(lv_timer_t *t){
     (void)t;
-    if(g_lhint && !lv_obj_has_flag(g_lhint, LV_OBJ_FLAG_HIDDEN) && lv_tick_elaps(g_lhint_tick) > 650)
+    if(!g_lhint || lv_obj_has_flag(g_lhint, LV_OBJ_FLAG_HIDDEN)){
+        if(g_lhint_timer) lv_timer_pause(g_lhint_timer);
+        return;
+    }
+    if(lv_tick_elaps(g_lhint_tick) > 650){
         lv_obj_add_flag(g_lhint, LV_OBJ_FLAG_HIDDEN);
+        if(g_lhint_timer) lv_timer_pause(g_lhint_timer);
+    }
 }
 
 void albumwall_scroll_letter_tick(void){
@@ -727,6 +734,7 @@ void albumwall_scroll_letter_tick(void){
     }
     g_lhint_tick = lv_tick_get();
     lv_obj_clear_flag(g_lhint, LV_OBJ_FLAG_HIDDEN);
+    if(g_lhint_timer) lv_timer_resume(g_lhint_timer);
 }
 
 int albumwall_is_grid_open(void){
@@ -757,7 +765,10 @@ void albumwall_create(lv_obj_t *root){
     g_root = root;
     if(!g_prefetch) g_prefetch = lv_timer_create(aw_prefetch_cb, 40, NULL);
     if(g_prefetch) lv_timer_pause(g_prefetch);
-    if(!g_lhint_timer) g_lhint_timer = lv_timer_create(aw_lhint_timer_cb, 150, NULL);
+    if(!g_lhint_timer){
+        g_lhint_timer = lv_timer_create(aw_lhint_timer_cb, 150, NULL);
+        if(g_lhint_timer) lv_timer_pause(g_lhint_timer);
+    }
 }
 
 void albumwall_refresh(void){

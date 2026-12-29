@@ -395,15 +395,25 @@ void upnext_refresh(void){
     g_un_retries = 0;
     un_rebuild();
     if(!g_un_watch) g_un_watch = lv_timer_create(un_watch_cb, 1000, NULL);
+    if(g_un_watch){
+        if(screen_current() == SCR_UPNEXT) lv_timer_resume(g_un_watch);
+        else lv_timer_pause(g_un_watch);
+    }
 }
 
 void upnext_open(void){ screen_show(SCR_UPNEXT); }
 
-/* Cosmetic row construction waits in darkness; queue/scan ownership is unchanged. */
+/* Cosmetic row construction and queue watching wait in darkness or off-screen; queue/scan ownership is unchanged. */
 void upnext_fill_sync(int lit){
-    if(!g_un_fill)return;
-    if(!lit || screen_current()!=SCR_UPNEXT)lv_timer_pause(g_un_fill);
-    else if(lv_timer_get_paused(g_un_fill)){lv_timer_ready(g_un_fill);lv_timer_resume(g_un_fill);}
+    int active = lit && screen_current() == SCR_UPNEXT;
+    if(g_un_fill){
+        if(!active) lv_timer_pause(g_un_fill);
+        else if(lv_timer_get_paused(g_un_fill)){ lv_timer_ready(g_un_fill); lv_timer_resume(g_un_fill); }
+    }
+    if(g_un_watch){
+        if(!active) lv_timer_pause(g_un_watch);
+        else if(lv_timer_get_paused(g_un_watch)) lv_timer_resume(g_un_watch);
+    }
 }
 
 lv_obj_t *upnext_scroller(void){ return g_un_list; }

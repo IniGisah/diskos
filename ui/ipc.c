@@ -22,6 +22,8 @@
 extern void diskos_trace(const char *fmt, ...);
 
 static mqd_t g_rx=(mqd_t)-1, g_tx=(mqd_t)-1;
+static _Atomic int g_ipc_dark = 0;
+void ipc_set_dark(int dark){ atomic_store_explicit(&g_ipc_dark, !!dark, memory_order_relaxed); }
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static track_state_t g_state;
 static int g_player_max_vol = -1;   /* [g_mu] last a710 max-vol cap this generation */
@@ -1314,7 +1316,11 @@ static void *ipc_thread(void*arg){
         ssize_t n = mq_timedreceive(g_rx, g_rxbuf, g_rxbufsz, NULL, &ts);
         if(n>=0){
             if((size_t)n < g_rxbufsz) g_rxbuf[n] = '\0';
-            pthread_mutex_lock(&g_recov_mu); g_rx_frames++; pthread_mutex_unlock(&g_recov_mu); parse_frame(g_rxbuf,(int)n); ui_notify(UI_WAKE_IPC|UI_WAKE_STILL);
+            pthread_mutex_lock(&g_recov_mu); g_rx_frames++; pthread_mutex_unlock(&g_recov_mu);
+            parse_frame(g_rxbuf,(int)n);
+            int is_pos_only = (n >= 4 && !memcmp(g_rxbuf, "a103", 4));
+            if(!(is_pos_only && atomic_load_explicit(&g_ipc_dark, memory_order_relaxed)))
+                ui_notify(UI_WAKE_IPC|UI_WAKE_STILL);
         }
         else if(errno==ETIMEDOUT) continue;   /* normal idle wake */
         else if(errno==EINTR) continue;

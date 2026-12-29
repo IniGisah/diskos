@@ -13,6 +13,7 @@ void webui_refresh(void);
 void webui_sync_pause(int pause);
 void usage_create(lv_obj_t *root);
 void usage_refresh(void);
+void usage_poll_sync(int lit);
 void usage_tick(int screen_on, int playing);
 void usage_note_battery(int pct, int charging);
 void usage_save(void);
@@ -239,6 +240,7 @@ void bt_notify_player_restart(void);   /* player restarted: forget stale auto-ro
 void bt_note_routed(const char *mac);  /* bt_prepare finished routing -> latch autoroute MAC */
 int  bt_note_route_failed(const char *mac); /* bt_prepare failed -> return 1 if toast should be suppressed */
 void bt_enforce_tx_pscan(void);        /* enforce TX pscan + Discoverable=false after mq_player 06c1 */
+void bt_on_screen_sleep(void);         /* stop any lingering BT discovery and enforce pscan on sleep */
 int  ui_player_settling(void);         /* 1 while the player is still in its post-restart late-init settle window */
 void library_open_album(const char *name);
 void library_open_artist(const char *name);

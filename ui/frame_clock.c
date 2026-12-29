@@ -6,6 +6,7 @@
 #include <time.h>
 
 #define STILL_US 150000
+#define INTERACT_HOLD_US 600000
 
 static struct {
     lv_display_t *display;
@@ -14,6 +15,9 @@ static struct {
     int64_t slot, expiry;
     int fps;
     int64_t slot_us;
+    int bl_state;
+    int64_t last_interact_us;
+    uint32_t cur_period_ms;
     bool moving, dark, continuous, pending, drawing;
 } clock_state = { .fps = 60, .slot_us = 16667 };
 
@@ -61,14 +65,39 @@ void frame_clock_init(lv_display_t *display)
     frame_clock_set_fps(clock_state.fps ? clock_state.fps : 60);
 }
 
+void frame_clock_sync_rate(int64_t now)
+{
+    uint32_t active_period = (clock_state.fps >= 60) ? 16u : 33u;
+    uint32_t target;
+    if(clock_state.moving || clock_state.continuous ||
+       (clock_state.last_interact_us > 0 && now - clock_state.last_interact_us < INTERACT_HOLD_US)){
+        target = active_period;
+    } else if(clock_state.bl_state == 1){
+        target = 50u;
+    } else {
+        target = 33u;
+    }
+    if(target < active_period) target = active_period;
+    if(target != clock_state.cur_period_ms){
+        clock_state.cur_period_ms = target;
+        if(clock_state.refresh) lv_timer_set_period(clock_state.refresh, target);
+        if(clock_state.anim) lv_timer_set_period(clock_state.anim, target);
+    }
+}
+
+void frame_clock_set_power_state(int bl_state)
+{
+    clock_state.bl_state = bl_state;
+    frame_clock_sync_rate(frame_clock_now());
+}
+
 void frame_clock_set_fps(int fps)
 {
     int norm = (fps >= 60) ? 60 : 30;
     clock_state.fps = norm;
     clock_state.slot_us = (norm >= 60) ? 16667 : 33333;
-    uint32_t period_ms = (norm >= 60) ? 16 : 33;
-    if(clock_state.refresh) lv_timer_set_period(clock_state.refresh, period_ms);
-    if(clock_state.anim) lv_timer_set_period(clock_state.anim, period_ms);
+    clock_state.cur_period_ms = 0;
+    frame_clock_sync_rate(frame_clock_now());
     if(clock_state.moving) clock_state.slot = frame_clock_now();
 }
 
@@ -86,6 +115,8 @@ void frame_clock_activity(void)
 {
     if(!clock_state.display || clock_state.dark) return;
     int64_t now = frame_clock_now();
+    clock_state.last_interact_us = now;
+    frame_clock_sync_rate(now);
     if(!clock_state.moving) clock_state.slot = now;
     clock_state.expiry = now + STILL_US;
     clock_state.pending = true;
@@ -133,6 +164,10 @@ void frame_clock_run(int64_t now, bool continuous, void (*step)(int64_t))
         set_moving(true);
     }
     clock_state.continuous = continuous;
+    if(continuous || clock_state.moving){
+        clock_state.last_interact_us = now;
+        frame_clock_sync_rate(now);
+    }
     if(!clock_state.moving){
         if(clock_state.pending) frame_clock_refresh(false);
         return;

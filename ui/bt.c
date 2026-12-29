@@ -85,6 +85,7 @@ static char g_autoroute_fail_mac[20];
 static int  g_autoroute_fails;
 static uint32_t g_autoroute_backoff_until;
 static int  g_autoroute_dirty;
+static int  g_autoroute_grace;
 static int  g_bt_probe_dirty;
 static int  g_bt_live_codec = -1;
 static int  g_bt_live_rate_hz = 0;
@@ -468,6 +469,34 @@ static void bt_ensure_services(void){
         "  pidof bt-agent fiio_bluetoothctl >/dev/null 2>&1 || bt-agent -c NoInputNoOutput -d >/dev/null 2>&1 & "
         "fi");
 }
+static unsigned s_bt_disc_stopped_gen = 0xFFFFFFFFu;
+static lv_timer_t *g_bt_stop_disc_timer = NULL;
+
+/* Stop stock V2.73 mq_player's own StartDiscovery session via IPC 06b5 (RE-verified:
+ * V2.73 0x887750 -> 0x53360c -> 0x4111ac clears discovery flag and calls StopDiscovery
+ * on mq_player's D-Bus connection, which external dbus-send cannot stop). */
+static int bt_player_stop_discovery(void){
+    if(fw_os_ver() != 273 || ui_get_source_mode() == 2 || !ipc_player_ready()) return 0;
+    return ipc_send_automatic("06b5000C0000", ipc_generation()) == 0 ? 1 : 0;
+}
+static void bt_stop_disc_timer_cb(lv_timer_t *t){
+    if(t == g_bt_stop_disc_timer) g_bt_stop_disc_timer = NULL;
+    lv_timer_del(t);
+    if(screen_current() == SCR_BT || g_scan_timer || ui_get_source_mode() == 2) return;
+    if(bt_player_stop_discovery()) s_bt_disc_stopped_gen = ipc_generation();
+}
+static void bt_schedule_stop_discovery(uint32_t delay_ms){
+    if(fw_os_ver() != 273 || ui_get_source_mode() == 2) return;
+    if(g_bt_stop_disc_timer) lv_timer_del(g_bt_stop_disc_timer);
+    g_bt_stop_disc_timer = lv_timer_create(bt_stop_disc_timer_cb, delay_ms, NULL);
+    if(g_bt_stop_disc_timer) lv_timer_set_repeat_count(g_bt_stop_disc_timer, 1);
+}
+static void bt_dbus_stop_discovery_async(void){
+    if(ui_get_source_mode() == 2) return;
+    bg_system("dbus-send --system --print-reply --reply-timeout=800 --dest=org.bluez /org/bluez/hci0 "
+              "org.bluez.Adapter1.StopDiscovery >/dev/null 2>&1");
+}
+
 /* Re-apply page-scan-only (non-discoverable) in TX mode after mq_player 06c1 / route_bt,
  * because stock mq_player sets Discoverable=true and `hciconfig hci0 piscan` asynchronously. */
 void bt_enforce_tx_pscan(void){
@@ -1016,6 +1045,7 @@ static int bt_player_sync_on(void){
 
     bt_player_spawn_dbsync(caps, 1);
     bt_enforce_tx_pscan();
+    bt_schedule_stop_discovery(3000);
     return 1;
 }
 
@@ -1483,9 +1513,12 @@ static void bt_autoroute_poll_cb(lv_timer_t *t){
         ui_bt_route_prepare_cancel();
         bt_status_note_sync();
         bt_notify_conn_change();
-        if(t) lv_timer_resume(t);
+        int retry_grace = (g_autoroute_grace > 0);
+        if(retry_grace) g_autoroute_grace--;
+        if(t && (!radio_monitor_ready() || retry_grace)) lv_timer_resume(t);
         return;
     }
+    g_autoroute_grace = 0;
     if(mac[0] && strcmp(mac, g_bt_autorouted)){
         if(g_autoroute_fail_mac[0] && !strcasecmp(mac, g_autoroute_fail_mac) &&
            g_autoroute_fails >= 3 && (int32_t)(lv_tick_get() - g_autoroute_backoff_until) < 0){
@@ -1499,7 +1532,7 @@ static void bt_autoroute_poll_cb(lv_timer_t *t){
             }
         }
     }
-    if(t) lv_timer_resume(t);
+    if(t && (!radio_monitor_ready() || found || routed[0] || g_bt_autorouted[0] || misses)) lv_timer_resume(t);
 }
 
 static void bt_autoroute_start(void){
@@ -1515,6 +1548,7 @@ static void bt_autoroute_stop(void){
     g_autoroute_fail_mac[0] = 0;
     g_autoroute_fails = 0;
     g_autoroute_backoff_until = 0;
+    g_autoroute_grace = 0;
     g_route_owned = 0;
     g_route_auth[0] = 0;
 }
@@ -2889,6 +2923,8 @@ static void scan_stop_discovery(void){
     if(g_scan_live_timer){ lv_timer_del(g_scan_live_timer); g_scan_live_timer = NULL; }
     rescan_spin_set(0);
     scan_kill_proc();
+    bt_dbus_stop_discovery_async();
+    (void)bt_player_stop_discovery();
 }
 static void scan_abort(void){
     if(g_scan_timer){ lv_timer_del(g_scan_timer); g_scan_timer = NULL; }
@@ -2898,9 +2934,17 @@ static void scan_abort(void){
     g_scan_pending = 0;
     rescan_spin_set(0);
     scan_kill_proc();
+    bt_dbus_stop_discovery_async();
+    (void)bt_player_stop_discovery();
     pthread_mutex_lock(&g_scan_mu);
     g_scan_gen++; g_scan_running = 0; g_scan_n = 0; g_scan_done = 0;
     pthread_mutex_unlock(&g_scan_mu);
+}
+void bt_on_screen_sleep(void){
+    if(ui_get_source_mode() == 2) return;
+    if(!bt_radio_cached()) return;
+    scan_stop_discovery();
+    bt_enforce_tx_pscan();
 }
 static void start_scan(void){
     if(!bt_on()){ rescan_spin_set(0); list_msg(tr("Bluetooth is off")); bt_status_note_sync(); return; }
@@ -3443,15 +3487,23 @@ void bt_event_deliver(unsigned topics){
         g_autoroute_wait=0;
         g_bt_probe_dirty=0;
         g_autoroute_dirty=0;
+        s_bt_disc_stopped_gen = 0xFFFFFFFFu;
     } else if(changed){
         if(g_bt_probe_pending) g_bt_probe_dirty=1;
         if(g_autoroute_wait) g_autoroute_dirty=1;
     }
+    if(screen_current()==SCR_BT && g_scan_timer) s_bt_disc_stopped_gen = 0xFFFFFFFFu;
     if(g_ops_timer && (changed || (topics&UI_WAKE_BT)))bt_ops_cb(g_ops_timer);
     int done;pthread_mutex_lock(&g_scan_mu);done=g_scan_done;pthread_mutex_unlock(&g_scan_mu);
     if(done && g_scanpoll_timer && ui_screen_backlight_on())scanpoll_cb(g_scanpoll_timer);
-    if(watch && (changed || (topics&UI_WAKE_BT)))(void)bt_on();
+    if(watch && (changed || g_bt_probe_dirty || g_bt_probe_pending))(void)bt_on();
+    if(fw_os_ver() == 273 && bt_radio_cached() && ui_get_source_mode() != 2 &&
+       screen_current() != SCR_BT && !g_scan_timer && !g_bt_stop_disc_timer &&
+       ipc_player_ready() && s_bt_disc_stopped_gen != generation){
+        if(bt_player_stop_discovery()) s_bt_disc_stopped_gen = generation;
+    }
     if(changed){
+        g_autoroute_grace = 4;
         dnui_radio();
         if(g_scanwait_timer)lv_timer_ready(g_scanwait_timer);
         if(screen_current()==SCR_BT && g_at.stage==AT_IDLE){

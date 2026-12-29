@@ -61,6 +61,29 @@ static void launch(struct monitor *m,int bluealsa){
     close(f[1]);if(pid<0){close(f[0]);return;}
     m->pid=pid;m->fd=f[0];
 }
+static int mem_has(const char *buf, size_t len, const char *needle){
+    size_t nl = 0; while(needle[nl]) nl++;
+    if(nl == 0 || len < nl) return 0;
+    for(size_t i = 0; i + nl <= len; i++){
+        if(buf[i] == needle[0]){
+            size_t j = 1;
+            while(j < nl && buf[i + j] == needle[j]) j++;
+            if(j == nl) return 1;
+        }
+    }
+    return 0;
+}
+/* Filter out BLE advertisement/RSSI churn so nearby beacons do not wake mq_ui. */
+static int dbus_chunk_relevant(const char *buf, size_t len){
+    static const char *const keys[] = {
+        "NameOwnerChanged", "Powered", "Connected", "ServicesResolved",
+        "Paired", "Trusted", "org.bluez.Adapter1", "org.bluez.MediaTransport1",
+        "InterfacesRemoved"
+    };
+    for(size_t i = 0; i < sizeof keys / sizeof keys[0]; i++)
+        if(mem_has(buf, len, keys[i])) return 1;
+    return 0;
+}
 static void *run(void *unused){
     (void)unused;struct monitor m[2]={{.fd=-1},{.fd=-1}};int was_reloading=0;
     for(;;){
@@ -103,7 +126,11 @@ static void *run(void *unused){
             int dirty=0;
             for(int batch=0;batch<16;batch++){
                 char b[4096];ssize_t n=read(m[i].fd,b,sizeof b);
-                if(n>0){dirty=1;m[i].ready=1;continue;}
+                if(n>0){
+                    m[i].ready=1;
+                    if(i==1 || dbus_chunk_relevant(b,(size_t)n))dirty=1;
+                    continue;
+                }
                 if(!n || (errno!=EAGAIN && errno!=EINTR))retire(&m[i]);
                 break;
             }

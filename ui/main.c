@@ -134,6 +134,7 @@ static void hardware_screen_sleep(int is_auto_sleep) {
     /* Disable UI touch processing in LVGL so dark screen never registers blind clicks */
     if(g_touch)
         lv_indev_enable(g_touch, false);
+    bt_on_screen_sleep();
 }
 
 /* Real hardware screen turn-on matching stock firmware (0x4dde48):
@@ -2452,7 +2453,8 @@ static void localplayer_workmode_cb(lv_timer_t *t){
         }
     }
     if(g_play_pending || book_session_active()) return;
-    if(gen == done_gen) return;
+    if(gen == done_gen){ if(t) lv_timer_set_period(t, 5000); return; }
+    if(t) lv_timer_set_period(t, 500);
     if(!ipc_confirmed_snapshot(&gen)){ ipc_send_probe("02020008"); return; }
     uint32_t now = lv_tick_get();
     if(wait_gen != gen){ wait_gen = gen; wait_start = now; ui_arm_player_settle(9000); return; }   /* first response this gen -> start settle */
@@ -3285,7 +3287,8 @@ static void app_run(const char *exec){
          * without a deadline (a long-running app is legitimate) but keep an escape: hold Vol-Up for ~3s
          * to force-close it. Measured as elapsed MONOTONIC time, not a count of loop iterations. */
         struct timespec t0 = {0,0}; int holding = 0;
-        for(;;){
+        uint32_t last_usb_dac_poll = 0;
+    for(;;){
             pid_t w = waitpid(pid, &status, WNOHANG);
             if(w == pid) break;
             if(w < 0 && errno != EINTR){ failed = 1; break; }
@@ -3597,6 +3600,7 @@ static int run_bounded(char *const argv[], int timeout_ms){
     sigprocmask(SIG_SETMASK, &prev, NULL);
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     int rc = -1;
+    uint32_t last_usb_dac_poll = 0;
     for(;;){
         int status = 0;
         /* Reap and unregister with the deadline BLOCKED: once waitpid collects the child its PID is free
@@ -3635,7 +3639,7 @@ static int run_bounded(char *const argv[], int timeout_ms){
 
 /* the frequent polls (album-art 120ms, lyrics 500ms, weather 1s); paused while the
  * screen is fully off so the main loop can deep-idle instead of waking ~8x/s. */
-static lv_timer_t *g_t_art, *g_t_lyr, *g_t_wx, *g_t_status, *g_t_clock, *g_t_storage, *g_t_book;
+static lv_timer_t *g_t_art, *g_t_lyr, *g_t_wx, *g_t_status, *g_t_clock, *g_t_storage, *g_t_book, *g_t_lastfm;
 static void polls_set_paused(int paused){
     if(!g_t_art) return;
     /* IMPORTANT: g_t_status (battery/wifi/BT, 3s) is DELIBERATELY left running at screen-off. Its
@@ -6397,13 +6401,13 @@ int main(int argc, char **argv){
     if(cfg_get_int("weather_on", 1)) weather_fetch_async();   /* first fetch - only with Weather on (Settings off = no network use) */
     g_t_lyr = lv_timer_create(lyrics_poll, 500, NULL);    /* apply finished lyrics fetch */
     lastfm_init();                                        /* load Last.fm config + offline queue */
-    lv_timer_create(lastfm_tick, 1000, NULL);            /* watch play-state + drive scrobbles */
+    g_t_lastfm = lv_timer_create(lastfm_tick, 1000, NULL); /* watch play-state + drive scrobbles */
     /* Scanner completion is delivered from its durable mailbox. */
 
     lv_timer_create(migrate_books_retry_cb, 500, NULL);  /* defer .m4b migration off pre-splash init; backs off to 3s on transient lock */
     lv_timer_create(playlist_port_cb, 5000, NULL);       /* bring pre-1.2.0 / stock-migrated playlists into agreement (see playlist_port_cb) */
     lv_timer_create(sd_features_gate_cb, 500, NULL);     /* start SD-backed features only on a positive launcher verdict */
-    g_t_art = lv_timer_create(ui_art_poll, 120, NULL); lv_timer_pause(g_t_art);    /* apply finished album-art decode (worker thread) */
+    g_t_art = lv_timer_create(ui_art_poll, 500, NULL); lv_timer_pause(g_t_art);    /* apply finished album-art decode (worker thread) */
     lv_timer_create(localplayer_workmode_cb, 500, NULL);  /* solicit a2 and settle before startup route recovery / V2.40 local init */
     /* Background cover/accent prewarm. The worker self-gates on the user's "Album art
      * caching" setting (off/idle/charging) + a battery-temp throttle, so it's safe to
@@ -6566,6 +6570,7 @@ int main(int argc, char **argv){
     file_observer_start("/tmp",watched_files,sizeof watched_files/sizeof watched_files[0]);
     unsigned delivery=UI_WAKE_NAMES|UI_WAKE_STILL|UI_WAKE_BT;
     uint32_t still_due=lv_tick_get();
+    uint32_t last_usb_dac_poll = 0;
     for(;;){
         delivery=ui_wake_topics(delivery|ui_wake_take());
         if(delivery&UI_WAKE_SCAN){scanner_poll(NULL);delivery&=~UI_WAKE_SCAN;}
@@ -6642,7 +6647,6 @@ int main(int argc, char **argv){
         bt_avrcp_sync_state(g_playing, st.title, st.artist, st.album);
         static int usb_dac_disconnected_latched = 1;
         static unsigned last_tip_seq = 0;
-        static uint32_t last_usb_dac_poll = 0;
 
         if(ui_get_source_mode() == 4){
             unsigned tip_seq = 0;
@@ -7137,6 +7141,17 @@ int main(int argc, char **argv){
         polls_set_paused(bl_state == 2);
         if(bl_state == 2) draw_set_dark(1);
         albumwall_poll_sync(bl_state != 2);
+        usage_poll_sync(bl_state != 2);
+        if(g_t_lastfm){
+            int lfm_active = lastfm_enabled() || lastfm_auth_state() != LFM_AUTH_IDLE ||
+                             lastfm_queue_count() > 0 || lastfm_setup_url()[0] != 0;
+            if(lfm_active){ if(lv_timer_get_paused(g_t_lastfm)) lv_timer_resume(g_t_lastfm); }
+            else lv_timer_pause(g_t_lastfm);
+        }
+        ipc_set_dark(bl_state == 2 && g_sleep_eoc < 0 && !book_session_active() &&
+                     !lastfm_enabled() && !g_play_pending && !g_route_resume.pending &&
+                     !ui_receiver_in_use() && !ui_cast_session_active() &&
+                     !aps_sender_active(&g_sender));
         g_screen_off = (bl_state == 2);   /* publish for the slow polls (skip the hcitool spawn while off) */
         if(shutdown_anim_active()) shutdown_anim_update(power_shutdown_phase(), !g_screen_off);   /* observe after every panel transition */
         { void system_ota_auto_poll(void); system_ota_auto_poll(); }
@@ -7154,10 +7169,12 @@ int main(int argc, char **argv){
         if(!fw_power_key_driveable() || bl_state != 2)
             wait=ui_deadline_min(wait,now,last_blpoll+250);
         if(g_draw_dark && bl_state!=2)wait=0; /* wake repaint precedes brightness without another sleep */
+        frame_clock_set_power_state(bl_state);
         if(back_touch.down || touch_loop.prev_ts==LV_INDEV_STATE_PRESSED)wait=ui_deadline_min(wait,now,now+8);
-        else if(bl_state == 2) wait=ui_deadline_min(wait,now,now+500);
-        else if(bl_state == 1) wait=ui_deadline_min(wait,now,now+33);
-        else wait=ui_deadline_min(wait,now,now+33);
+        else if(bl_state == 2) wait=ui_deadline_min(wait,now,now+3000);
+        else wait=ui_deadline_min(wait,now,now+250);
+        if(g_pwr_press_t0 > 0) wait=ui_deadline_min(wait,now,g_pwr_press_t0+3000);
+        if(ui_get_source_mode() == 4) wait=ui_deadline_min(wait,now,last_usb_dac_poll+200);
         if(inject_pending)wait=ui_deadline_min(wait,now,inject_due);
         if(g_sleep_ms){
             uint32_t due=g_sleep_start+g_sleep_ms;

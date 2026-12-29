@@ -527,7 +527,19 @@ void usage_create(lv_obj_t *root){
     g_prev = chev(root, LV_SYMBOL_LEFT, prev_cb);
     g_next = chev(root, LV_SYMBOL_RIGHT, next_cb);
 
-    if(!g_tmr) g_tmr = lv_timer_create(us_tick_cb, 5000, NULL);
+    if(!g_tmr){
+        g_tmr = lv_timer_create(us_tick_cb, 5000, NULL);
+        if(g_tmr && screen_current() != SCR_USAGE) lv_timer_pause(g_tmr);
+    }
+}
+
+void usage_poll_sync(int lit){
+    if(!g_tmr) return;
+    if(lit && screen_current() == SCR_USAGE){
+        if(lv_timer_get_paused(g_tmr)) lv_timer_resume(g_tmr);
+    } else {
+        lv_timer_pause(g_tmr);
+    }
 }
 
 void usage_refresh(void){

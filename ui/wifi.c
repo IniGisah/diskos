@@ -98,7 +98,7 @@ static int wifi_scan_requested;
 static uint32_t wifi_scan_retry_due;
 static int wifi_has_request,wifi_started,wifi_seed=-1,wifi_pipe[2]={-1,-1};
 static unsigned wifi_hints,wifi_worker_epoch=1,wifi_worker_player,wifi_capture_handle;
-static atomic_int wifi_desired=1,wifi_page,wifi_lit,wifi_bt_audio,wifi_reload_freeze;
+static atomic_int wifi_desired=1,wifi_page,wifi_lit,wifi_bt_audio,wifi_net_active,wifi_reload_freeze;
 static unsigned wifi_reload_requested,wifi_reload_player;
 static pid_t g_wifi_launch;
 static int g_wifi_launch_grouped;
@@ -141,7 +141,8 @@ static uint32_t g_wifi_last_start = 0;   /* last wifi_up.sh launch (shared: togg
 static int      g_sanitize_pending = 1;  /* sanitize saved nets once the supplicant is up */
 static int      g_wifi_theme_reload;
 static int      g_wifi_pm_mode = -1;     /* last applied Broadcom wl PM mode (-1 unknown) */
-static int      g_wifi_mpc_applied = 0;  /* wl mpc 1 applied for this radio-up epoch */
+static int      g_wifi_sleep_ret = -1;   /* last applied wl pm2_sleep_ret (-1 unknown) */
+static uint32_t g_wifi_pm_verify_at = 0; /* next periodic wl PM drift check */
 static atomic_uint g_intent_epoch = 1;   /* bumped by every explicit user Wi-Fi choice */
 static char g_pending_ssid[64];          /* SSID awaiting a password or hidden-net key */
 static char g_cur_ssid[64];              /* currently-connected SSID */
@@ -552,6 +553,12 @@ static int wifi_proc_match(int pid, const char *name){
         i += strlen(arg) + 1;
     }
     return app && iface;
+}
+static int wifi_proc_alive(struct wifi_proc p){
+    if(p.pid <= 0 || !p.start) return 0;
+    struct wifi_proc cur = {0};
+    int parent = 0;
+    return wifi_proc_stat(p.pid, &cur, &parent) && cur.start == p.start;
 }
 static int wifi_proc_find_count(const char *name, struct wifi_proc *p){
     DIR *d = opendir("/proc"); if(!d){ if(p) memset(p, 0, sizeof *p); return -1; }
@@ -1860,23 +1867,38 @@ static void wifi_feedback(const char *text){
 static int wifi_list_ready(void){
     return wifi_current() && wifi_want() && !g_reco_hold && wifi_rfkill_blocked()!=1 && wpa_ready();
 }
-static void wifi_pm_sync(int radio_up){
-    if(!radio_up){ g_wifi_pm_mode = -1; g_wifi_mpc_applied = 0; return; }
-    if(!g_wifi_mpc_applied){
-        system("wl mpc 1 >/dev/null 2>&1");
-        g_wifi_mpc_applied = 1;
-    }
+static void wifi_pm_apply_state(int radio_up, int force_verify){
+    if(!radio_up){ g_wifi_pm_mode = -1; g_wifi_sleep_ret = -1; return; }
     uint32_t ready_age = (g_lease_sm.phase == WIFI_LEASE_READY) ? wifi_elapsed(g_lease.ready_at) : 0;
-    int want_pm = wifi_pm_desired_bt(radio_up, atomic_load(&wifi_lit), g_scanning,
+    int lit = atomic_load(&wifi_lit);
+    int net_active = atomic_load(&wifi_net_active);
+    int want_pm = wifi_pm_desired_bt(radio_up, lit, g_scanning,
                                      g_conn_active, g_lease_sm.phase == WIFI_LEASE_READY,
                                      ready_age, atomic_load(&wifi_bt_audio));
-    if(want_pm < 0){ g_wifi_pm_mode = -1; return; }
-    if(want_pm != g_wifi_pm_mode){
-        char cmd[64];
-        snprintf(cmd, sizeof cmd, "wl PM %d >/dev/null 2>&1", want_pm);
+    if(want_pm < 0){ g_wifi_pm_mode = -1; g_wifi_sleep_ret = -1; return; }
+    int want_ret = wifi_pm_sleep_ret_ms(want_pm, lit, net_active);
+    if(force_verify && want_pm == g_wifi_pm_mode && want_ret == g_wifi_sleep_ret){
+        FILE *f = popen("wl PM 2>/dev/null", "r");
+        if(f){
+            char b[16] = {0};
+            if(fgets(b, sizeof b, f) && atoi(b) != want_pm) g_wifi_pm_mode = -1;
+            pclose(f);
+        }
+    }
+    if(want_pm != g_wifi_pm_mode || (want_pm == 2 && want_ret != g_wifi_sleep_ret)){
+        char cmd[96];
+        if(want_pm == 2)
+            snprintf(cmd, sizeof cmd, "wl PM 2 >/dev/null 2>&1; wl pm2_sleep_ret %d >/dev/null 2>&1", want_ret);
+        else
+            snprintf(cmd, sizeof cmd, "wl PM %d >/dev/null 2>&1", want_pm);
         system(cmd);
         g_wifi_pm_mode = want_pm;
+        g_wifi_sleep_ret = want_ret;
     }
+    g_wifi_pm_verify_at = wifi_now() + 30000u;
+}
+static void wifi_pm_sync(int radio_up){
+    wifi_pm_apply_state(radio_up, 0);
 }
 static void wifi_lease_step(void){
     if(!wifi_want()){
@@ -2181,56 +2203,76 @@ static int wifi_worker_step(struct wifi_worker_state *state){
         memset(request.key, 0, sizeof request.key); state->health = wifi_now();
     }
     uint32_t now = wifi_now(); int refresh = wifi_monitor_drain();
+    int radio_alive = -1;
     if(wifi_monitor_expired()){ refresh = 1; state->health = now; }
     if((int32_t)(now - state->reco) >= 0){ wifi_reconcile_poll(); state->reco = wifi_now() + 1000; }
     if(!!g_reco_hold != state->hold){ state->hold = !!g_reco_hold; refresh = 1; }
     if((int32_t)(now - state->health) >= 0){
-        state->health = now + 5000; refresh = 1;
-        struct stat st = {0}; struct wifi_proc current = {0}; wifi_proc_find("wpa_supplicant", &current);
-        if(stat(WIFI_CONTROL_PATH, &st) || st.st_dev != state->peer.st_dev || st.st_ino != state->peer.st_ino || !wifi_proc_eq(current, state->daemon)){
-            wifi_monitor_lost(); state->peer = st; state->daemon = current;
-            g_wifi_pm_mode = -1;
-        }
-        if(wifi_want() && !g_reco_hold){
-            if(!wifi_monitor_open()) wifi_monitor_lost();
-            else if(!g_monitor_ping){
+        int lit_now = atomic_load(&wifi_lit);
+        state->health = now + (lit_now ? 5000u : 30000u);
+        struct stat st = {0};
+        int ctl_same = !stat(WIFI_CONTROL_PATH, &st) &&
+                       st.st_dev == state->peer.st_dev && st.st_ino == state->peer.st_ino;
+        int fast_ok = !refresh && !g_reco_hold && wifi_want() &&
+                      g_lease_sm.phase == WIFI_LEASE_READY &&
+                      g_monitor_fd >= 0 && g_netlink_fd >= 0 && ctl_same &&
+                      wifi_proc_alive(state->daemon) && wifi_proc_alive(g_lease.net.dhcp);
+        if(fast_ok){
+            radio_alive = 1;
+            if(!g_monitor_ping){
                 g_monitor_ping = 1; g_monitor_due = wifi_now() + 4000;
-                if(send(g_monitor_fd, "PING", 4, MSG_NOSIGNAL) != 4) wifi_monitor_lost();
+                if(send(g_monitor_fd, "PING", 4, MSG_NOSIGNAL) != 4){ wifi_monitor_lost(); refresh = 1; }
             }
-        }
-        wifi_netlink_open();
-        int up = wifi_radio_on(), want = wifi_want(), ready = up && want ? wpa_ready() : 0;
-        if(!up || !want || ready) state->control_failed = 0;
-        if(up && want && !ready){
-            if(!state->control_failed){ state->control_failed = 1; state->control_failed_at = now; }
-            else if(wifi_elapsed(state->control_failed_at) >= 30000){
-                if(system("killall -9 wpa_supplicant >/dev/null 2>&1") == 0){ up = 0; state->control_failed = 0; }
+            if(!refresh) wifi_pm_apply_state(1, 1);
+        } else {
+            refresh = 1;
+            struct wifi_proc current = {0}; wifi_proc_find("wpa_supplicant", &current);
+            if(!ctl_same || !wifi_proc_eq(current, state->daemon)){
+                wifi_monitor_lost(); state->peer = st; state->daemon = current;
+                g_wifi_pm_mode = -1; g_wifi_sleep_ret = -1;
             }
-        }
-        if(!g_reco_hold && wifi_current()){
-            if(up && want && g_sanitize_pending && !g_conn_active && wifi_sanitize_savenets()) g_sanitize_pending = 0;
-            int blocked = wifi_rfkill_blocked(); want = wifi_want();
-            if(up && want && blocked == 1) system("rfkill unblock wifi; ifconfig wlan0 up");
-            if(!up && want && (!g_wifi_last_start || wifi_elapsed(g_wifi_last_start) > 30000)){
-                g_sanitize_pending = 1; g_wifi_pm_mode = -1;
-                if(system("/usr/bin/wifi_up.sh >/dev/null 2>&1 &") == 0) g_wifi_last_start = wifi_now();
-            } else if(!want && (up || blocked != 1)){
-                g_wifi_pm_mode = -1;
-                system("[ -x /usr/data/bin/diskos-web.sh ] && /bin/sh /usr/data/bin/diskos-web.sh stop >/dev/null 2>&1");
-                system("/usr/bin/wifi_down.sh >/dev/null 2>&1");
+            if(wifi_want() && !g_reco_hold){
+                if(!wifi_monitor_open()) wifi_monitor_lost();
+                else if(!g_monitor_ping){
+                    g_monitor_ping = 1; g_monitor_due = wifi_now() + 4000;
+                    if(send(g_monitor_fd, "PING", 4, MSG_NOSIGNAL) != 4) wifi_monitor_lost();
+                }
             }
-            /* Kick supplicant auto-reconnect if idle with saved networks */
-            if(up && want && ready && !g_conn_active && g_lease_sm.phase != WIFI_LEASE_READY &&
-               (!state->last_reconnect || wifi_elapsed(state->last_reconnect) >= 15000)){
-                char stbuf[2048];
-                if(run_cap(WCLI "status 2>/dev/null", stbuf, sizeof stbuf) && strstr(stbuf, "wpa_state=INACTIVE")){
-                    char nl[2048], out[64];
-                    if(run_cap(WCLI "list_networks 2>/dev/null", nl, sizeof nl)){
-                        const char *row = strchr(nl, '\n');
-                        if(row && row[1] >= '0' && row[1] <= '9'){
-                            state->last_reconnect = wifi_now();
-                            run_cap(WCLI "enable_network all 2>/dev/null", out, sizeof out);
-                            run_cap(WCLI "reconnect 2>/dev/null", out, sizeof out);
+            wifi_netlink_open();
+            int up = current.pid != 0, want = wifi_want(), ready = up && want ? wpa_ready() : 0;
+            radio_alive = up;
+            if(!up || !want || ready) state->control_failed = 0;
+            if(up && want && !ready){
+                if(!state->control_failed){ state->control_failed = 1; state->control_failed_at = now; }
+                else if(wifi_elapsed(state->control_failed_at) >= 30000){
+                    if(system("killall -9 wpa_supplicant >/dev/null 2>&1") == 0){ up = 0; radio_alive = 0; state->control_failed = 0; }
+                }
+            }
+            if(!g_reco_hold && wifi_current()){
+                if(up && want && g_sanitize_pending && !g_conn_active && wifi_sanitize_savenets()) g_sanitize_pending = 0;
+                int blocked = wifi_rfkill_blocked(); want = wifi_want();
+                if(up && want && blocked == 1) system("rfkill unblock wifi; ifconfig wlan0 up");
+                if(!up && want && (!g_wifi_last_start || wifi_elapsed(g_wifi_last_start) > 30000)){
+                    g_sanitize_pending = 1; g_wifi_pm_mode = -1; g_wifi_sleep_ret = -1;
+                    if(system("/usr/bin/wifi_up.sh >/dev/null 2>&1 &") == 0) g_wifi_last_start = wifi_now();
+                } else if(!want && (up || blocked != 1)){
+                    g_wifi_pm_mode = -1; g_wifi_sleep_ret = -1;
+                    system("[ -x /usr/data/bin/diskos-web.sh ] && /bin/sh /usr/data/bin/diskos-web.sh stop >/dev/null 2>&1");
+                    system("/usr/bin/wifi_down.sh >/dev/null 2>&1");
+                }
+                /* Kick supplicant auto-reconnect if idle with saved networks */
+                if(up && want && ready && !g_conn_active && g_lease_sm.phase != WIFI_LEASE_READY &&
+                   (!state->last_reconnect || wifi_elapsed(state->last_reconnect) >= 15000)){
+                    char stbuf[2048];
+                    if(run_cap(WCLI "status 2>/dev/null", stbuf, sizeof stbuf) && strstr(stbuf, "wpa_state=INACTIVE")){
+                        char nl[2048], out[64];
+                        if(run_cap(WCLI "list_networks 2>/dev/null", nl, sizeof nl)){
+                            const char *row = strchr(nl, '\n');
+                            if(row && row[1] >= '0' && row[1] <= '9'){
+                                state->last_reconnect = wifi_now();
+                                run_cap(WCLI "enable_network all 2>/dev/null", out, sizeof out);
+                                run_cap(WCLI "reconnect 2>/dev/null", out, sizeof out);
+                            }
                         }
                     }
                 }
@@ -2269,10 +2311,12 @@ static int wifi_worker_step(struct wifi_worker_state *state){
             snprintf(g_cur_ssid, sizeof g_cur_ssid, "%s", current);
             wifi_scan_snapshot(); refresh = 1;
         }
-        wifi_pm_sync(wifi_radio_on());
+        if(radio_alive < 0) radio_alive = wifi_proc_alive(state->daemon) || wifi_radio_on();
+        wifi_pm_apply_state(radio_alive, (int32_t)(wifi_now() - g_wifi_pm_verify_at) >= 0);
     }
     if(refresh || hints || request.kind){ wifi_snapshot_read(); wifi_publish(); }
-    now = wifi_now(); uint32_t wait = 5000;
+    now = wifi_now();
+    uint32_t wait = (!atomic_load(&wifi_lit) && g_lease_sm.phase == WIFI_LEASE_READY && !g_reco_hold) ? 30000u : 5000u;
     wait = ui_deadline_min(wait, now, state->health);
     if(wifi_seed >= 0) wait = ui_deadline_min(wait, now, wifi_seed_due);
     if(g_monitor_ping) wait = ui_deadline_min(wait, now, g_monitor_due);
@@ -2282,9 +2326,7 @@ static int wifi_worker_step(struct wifi_worker_state *state){
         if(g_scanning) wait = ui_deadline_min(wait, now, g_scan_due);
         if(wifi_scan_requested && atomic_load(&wifi_page) == SCR_WIFI)
             wait = ui_deadline_min(wait, now, wifi_scan_retry_due);
-        if(g_lease_sm.phase == WIFI_LEASE_READY &&
-           (!atomic_load(&wifi_lit) || atomic_load(&wifi_bt_audio)) &&
-           g_wifi_pm_mode != 2)
+        if(g_lease_sm.phase == WIFI_LEASE_READY && g_wifi_pm_mode != 2)
             wait = ui_deadline_min(wait, now, g_lease.ready_at + 5000u);
     }
     if(!g_reco_hold && wifi_want() && g_lease_sm.phase != WIFI_LEASE_READY)
@@ -2436,12 +2478,17 @@ void wifi_supervise(void){
     unsigned generation = ipc_generation();
     int page = screen_current(), lit = ui_screen_backlight_on();
     int bt_audio = (ui_route_mac()[0] != 0) || (ui_get_source_mode() == 2);
-    uint32_t activity = lv_tick_get() - lv_display_get_inactive_time(NULL);
+    int net_active = (access("/tmp/diskos_ws_active", F_OK) == 0) ||
+                     ui_receiver_in_use() || ui_cast_session_active();
     int changed = generation != player; player = generation;
     changed |= atomic_exchange(&wifi_page, page) != page;
     changed |= atomic_exchange(&wifi_lit, lit) != lit;
     changed |= atomic_exchange(&wifi_bt_audio, bt_audio) != bt_audio;
-    changed |= atomic_exchange(&wifi_activity, activity) != activity;
+    changed |= atomic_exchange(&wifi_net_active, net_active) != net_active;
+    if(lit){
+        uint32_t activity = lv_tick_get() - lv_display_get_inactive_time(NULL);
+        changed |= atomic_exchange(&wifi_activity, activity) != activity;
+    }
     if(changed)
         wifi_hint(WIFI_INPUT | (page == SCR_WIFI_INFO ? WIFI_DETAILS : 0));
     struct wifi_snapshot mail; int ready;
