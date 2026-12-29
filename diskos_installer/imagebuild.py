@@ -694,6 +694,29 @@ _V273_STOP_KILL_NEW = (
     '    kill -KILL "$PID_PLAYER" "$PID_UI" 2>/dev/null\n'
     '    killall -KILL mq_ui diskos-launch 2>/dev/null\n'
 )
+_V273_WAIT_OLD = (
+    "wait_for_app_request() {\n"
+    "    local checks_left=$1\n"
+    '    while [ "$checks_left" -gt 0 ] && [ ! -f "$APP_REQUEST" ]; do\n'
+    "        usleep 100000\n"
+    "        checks_left=$((checks_left - 1))\n"
+    "    done\n"
+    "}\n"
+)
+_V273_WAIT_NEW = (
+    "wait_for_app_request() {\n"
+    "    local checks_left=$1\n"
+    '    while [ "$checks_left" -gt 0 ] && [ ! -f "$APP_REQUEST" ]; do\n'
+    '        if [ "$checks_left" -ge 5 ]; then\n'
+    "            usleep 500000\n"
+    "            checks_left=$((checks_left - 5))\n"
+    "        else\n"
+    "            usleep 100000\n"
+    "            checks_left=$((checks_left - 1))\n"
+    "        fi\n"
+    "    done\n"
+    "}\n"
+)
 
 # The only forms in which a patched script may mention the diskOS (/usr/data) binaries, after strip().
 _USR_DATA_ALLOWED = (
@@ -854,6 +877,9 @@ def _patched_boot_bytes(raw):
         # Guard backlight blanking and recover dead UI without killing a live player
         s = s.replace(_V273_LIGHT_ANCHOR, _V273_LIGHT_INSERT, 1)
         s = s.replace(_V273_LOOP_ANCHOR, _V273_LOOP_BLOCK + _V273_LOOP_ANCHOR, 1)
+        # Cut idle fiio_init.sh wakeup rate from 10 Hz to 2 Hz while preserving exact wait durations
+        if s.count(_V273_WAIT_OLD) == 1:
+            s = s.replace(_V273_WAIT_OLD, _V273_WAIT_NEW, 1)
         return s.encode("utf-8")
     n = s.count(_LAUNCH)
     if n != 1:

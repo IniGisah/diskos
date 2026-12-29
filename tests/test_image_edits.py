@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import stat
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -112,6 +113,13 @@ class EditTests(unittest.TestCase):
             'run_third_party_app() {\n'
             '    echo "$APP_REQUEST"\n'
             '}\n'
+            'wait_for_app_request() {\n'
+            '    local checks_left=$1\n'
+            '    while [ "$checks_left" -gt 0 ] && [ ! -f "$APP_REQUEST" ]; do\n'
+            '        usleep 100000\n'
+            '        checks_left=$((checks_left - 1))\n'
+            '    done\n'
+            '}\n'
             'while true; do\n'
             '    if ! kill -0 "$PID_UI" 2>/dev/null; then\n'
             '        failed_process=mq_ui\n'
@@ -138,7 +146,10 @@ class EditTests(unittest.TestCase):
                     self.assertIn(b'_dk_light_pending=1', patched)
                     self.assertIn(b'_dk_only=1', patched)
                     self.assertIn(b'UI-only crash recovery', patched)
+                    self.assertIn(b'usleep 500000', patched)
                     self.assertNotIn(b'\r', patched)
+                    chk = subprocess.run(['sh', '-n'], input=patched, capture_output=True)
+                    self.assertEqual(chk.returncode, 0, chk.stderr.decode('utf-8', 'replace'))
             # Tampered V2.73 script must be rejected with E223
             for fs in self.backends():
                 fs.replace_file(BOOT, v273_raw + b'\n# tamper\n', 0o755)
